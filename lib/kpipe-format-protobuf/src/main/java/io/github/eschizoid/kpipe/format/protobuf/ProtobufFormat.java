@@ -163,6 +163,19 @@ public final class ProtobufFormat implements MessageFormat<Message> {
     if (resolver != null) return deserializeFromEnvelope(data);
     try {
       return DynamicMessage.parseFrom(descriptor, data);
+    } catch (final StackOverflowError e) {
+      // Input-controlled nesting can exhaust the parser's stack if a descriptor ever recurses past
+      // the parser's own limit. Bad bytes, not a sick JVM: fail as a non-retryable record.
+      throw new MalformedRecordException(
+        "ProtobufFormat.deserialize failed on " +
+          data.length +
+          " bytes for descriptor " +
+          descriptor.getFullName() +
+          ": nesting too deep to decode (first bytes " +
+          WireDiagnostics.hexPreview(data) +
+          ")",
+        e
+      );
     } catch (final InvalidProtocolBufferException e) {
       throw new MalformedRecordException(
         "ProtobufFormat.deserialize failed on " +
@@ -202,6 +215,14 @@ public final class ProtobufFormat implements MessageFormat<Message> {
     try {
       final var payload = CodedInputStream.newInstance(data, payloadOffset, data.length - payloadOffset);
       return DynamicMessage.parseFrom(messageDescriptor, payload);
+    } catch (final StackOverflowError e) {
+      // Match the static path: deeply nested input under a valid envelope is bad bytes.
+      throw new MalformedRecordException(
+        "Failed to decode Protobuf record under Confluent wire envelope (schema id " +
+          schemaId +
+          "): nesting too deep to decode",
+        e
+      );
     } catch (final IOException e) {
       throw new MalformedRecordException(
         "Failed to decode Protobuf record under Confluent wire envelope (schema id " + schemaId + ")",

@@ -69,6 +69,17 @@ public final class JsonFormat implements MessageFormat<Map<String, Object>> {
     if (data == null || data.length == 0) return null;
     try {
       return JSON.parseObject(data);
+    } catch (final StackOverflowError e) {
+      // Input-controlled nesting can exhaust the parser's stack. That is bad bytes, not a sick
+      // JVM, so it takes the same non-retryable path as any other undecodable record.
+      throw new MalformedRecordException(
+        "JsonFormat.deserialize failed on " +
+          data.length +
+          " bytes: nesting too deep to decode (first bytes " +
+          WireDiagnostics.hexPreview(data) +
+          ")",
+        e
+      );
     } catch (final RuntimeException e) {
       // fastjson2 reads only the array, so any failure here is about the bytes: a JSONException
       // for bad syntax, and an ArrayIndexOutOfBoundsException for a truncated UTF-8 sequence.

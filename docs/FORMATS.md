@@ -38,7 +38,8 @@ message via `toBuilder()`.
 A record whose bytes cannot be decoded fails at once with `MalformedRecordException`, a `NonRetryableException`: the
 same bytes fail the same way on every attempt. That covers a null value (a tombstone), an empty value, a value no longer
 than `skipBytes`, a Confluent envelope that is too short or has the wrong magic byte, a Protobuf message index the
-schema does not have, and a payload the format cannot parse. The record skips its retries, goes to the error handler and
+schema does not have, a payload the format cannot parse, and input nested deeply enough to exhaust the decoder's stack
+(a recursive Avro schema fed deeply nested bytes). The record skips its retries, goes to the error handler and
 the dead-letter topic, and does not count toward the circuit breaker unless its dead-letter send fails.
 
 A Schema Registry lookup that fails is different. The registry may be down, so that failure keeps its own type and is
