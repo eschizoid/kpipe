@@ -162,6 +162,21 @@ public final class AvroFormat implements MessageFormat<GenericRecord> {
     final var decoder = DecoderFactory.get().binaryDecoder(data, null);
     try {
       return reader.read(null, decoder);
+    } catch (final StackOverflowError e) {
+      // Input-controlled recursion (a recursive schema fed deeply nested bytes) exhausts the stack
+      // in the reader. That is bad bytes, not a sick JVM, so it takes the same non-retryable path
+      // as any other undecodable record instead of escaping past the attempt loop's Exception
+      // catch and leaving the record's offset pending forever.
+      throw new MalformedRecordException(
+        "AvroFormat.deserialize failed in static mode on " +
+          data.length +
+          " bytes against schema " +
+          staticSchema.getFullName() +
+          ": nesting too deep to decode (first bytes " +
+          WireDiagnostics.hexPreview(data) +
+          ")",
+        e
+      );
     } catch (final IOException | RuntimeException e) {
       // RuntimeException is caught alongside IOException because malformed bytes surface as Avro's
       // own AvroRuntimeException (e.g. "Malformed data. Length is negative"), not IOException — so
@@ -197,6 +212,18 @@ public final class AvroFormat implements MessageFormat<GenericRecord> {
     );
     try {
       return reader.read(null, decoder);
+    } catch (final StackOverflowError e) {
+      // Match the static path: deeply nested input under a valid envelope is bad bytes, so it
+      // becomes the non-retryable decode failure instead of a raw StackOverflowError that escapes
+      // record error handling.
+      throw new MalformedRecordException(
+        "Failed to decode Avro record under Confluent wire envelope (schema id " +
+          schemaId +
+          "): nesting too deep to decode (first bytes " +
+          WireDiagnostics.hexPreview(data) +
+          ")",
+        e
+      );
     } catch (final IOException | RuntimeException e) {
       // RuntimeException is caught alongside IOException to match the static path: a malformed
       // payload under a valid envelope surfaces as Avro's own AvroRuntimeException, not
