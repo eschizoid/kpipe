@@ -32,6 +32,9 @@ import org.junit.jupiter.params.provider.EnumSource;
 /// An `Error` thrown while processing a record is a failure of that record: it is not retried, it
 /// reaches the error handler as an [UncaughtErrorException], the record's offset advances, and the
 /// circuit breaker counts it. Only the JVM's own failures escape.
+///
+/// A failed record's offset advances when it is parked, before its error handler runs, so a test
+/// that counts handler calls waits for both.
 class ErrorRoutingTest {
 
   private static final String TOPIC = "errors";
@@ -85,7 +88,11 @@ class ErrorRoutingTest {
         .build()
     ) {
       consumer.start();
-      TestAwaits.pollUntil(() -> offsets.marked.size() == RECORDS, Duration.ofSeconds(10), "every offset marked");
+      TestAwaits.pollUntil(
+        () -> offsets.marked.size() == RECORDS && handlerCalls.get() == RECORDS,
+        Duration.ofSeconds(10),
+        "every offset marked and every record handled"
+      );
 
       assertEquals(RECORDS, handled.size(), "each record reaches the error handler");
       assertEquals(RECORDS, handlerCalls.get(), "once");
@@ -156,7 +163,11 @@ class ErrorRoutingTest {
         .build()
     ) {
       consumer.start();
-      TestAwaits.pollUntil(() -> offsets.marked.size() == RECORDS, Duration.ofSeconds(10), "every offset marked");
+      TestAwaits.pollUntil(
+        () -> offsets.marked.size() == RECORDS && handlerCalls.get() == RECORDS,
+        Duration.ofSeconds(10),
+        "every offset marked and every record handled"
+      );
 
       assertEquals(RECORDS, handled.size(), "each record in the batch reaches the error handler");
       assertEquals(RECORDS, handlerCalls.get(), "once");
@@ -198,7 +209,11 @@ class ErrorRoutingTest {
         .build()
     ) {
       consumer.start();
-      TestAwaits.pollUntil(() -> offsets.marked.size() == RECORDS, Duration.ofSeconds(10), "every offset marked");
+      TestAwaits.pollUntil(
+        () -> offsets.marked.size() == RECORDS && handlerCalls.get() == RECORDS,
+        Duration.ofSeconds(10),
+        "every offset marked and every record handled"
+      );
 
       assertEquals(RECORDS, handlerCalls.get());
     }
@@ -230,7 +245,11 @@ class ErrorRoutingTest {
         .build()
     ) {
       consumer.start();
-      TestAwaits.pollUntil(() -> offsets.marked.size() == RECORDS, Duration.ofSeconds(10), "every offset marked");
+      TestAwaits.pollUntil(
+        () -> offsets.marked.size() == RECORDS && handlerCalls.get() == RECORDS,
+        Duration.ofSeconds(10),
+        "every offset marked and every record handled"
+      );
 
       assertEquals(RECORDS, handlerCalls.get());
       assertTrue(consumer.isRunning());
@@ -264,7 +283,11 @@ class ErrorRoutingTest {
         .build()
     ) {
       consumer.start();
-      TestAwaits.pollUntil(() -> offsets.marked.size() == RECORDS, Duration.ofSeconds(10), "every offset marked");
+      TestAwaits.pollUntil(
+        () -> offsets.marked.size() == RECORDS && handlerCalls.get() == RECORDS,
+        Duration.ofSeconds(10),
+        "every offset marked and every record handled"
+      );
 
       assertEquals(RECORDS, handlerCalls.get());
       assertTrue(consumer.isRunning());
@@ -296,7 +319,11 @@ class ErrorRoutingTest {
         .build()
     ) {
       consumer.start();
-      TestAwaits.pollUntil(() -> offsets.marked.size() == RECORDS, Duration.ofSeconds(10), "every offset marked");
+      TestAwaits.pollUntil(
+        () -> offsets.marked.size() == RECORDS && handlerCalls.get() == RECORDS,
+        Duration.ofSeconds(10),
+        "every offset marked and every record handled"
+      );
 
       assertEquals(RECORDS, handlerCalls.get());
     }
