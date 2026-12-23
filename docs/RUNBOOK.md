@@ -4,56 +4,81 @@ This page says what to do when a KPipe consumer has a problem, which alerts to s
 [OBSERVABILITY.md](OBSERVABILITY.md) describes each metric, and [GUARANTEES.md](GUARANTEES.md) explains why the steps
 below are safe.
 
+The page often mentions the high watermark. It is the number of unfinished records at which KPipe stops fetching, 10,000
+by default, and you set it as the first value of `withBackpressure`.
+
 ## Alerts
 
 Start with these thresholds and adjust them to your traffic. The queries use the metric names that Prometheus shows when
 you run the collector from [`infra/observability/`](../infra/observability).
 
-| Alert                  | Query                                                                                                      | For    | Severity | Go to                                                                       |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------- | ------ | -------- | --------------------------------------------------------------------------- |
-| Consumer unhealthy     | `kpipe_consumer_unhealthy > 0`                                                                             | 5 min  | Page     | [No records are consumed](#no-records-are-consumed)                         |
-| Consumer gone          | `absent(kpipe_consumer_records_in_flight{messaging_consumer_group_name="<group>"})`                        | 5 min  | Page     | [No records are consumed](#no-records-are-consumed)                         |
-| No records consumed    | `kpipe_consumer_lag > 0 unless rate(kpipe_consumer_records_received_total[5m]) > 0`                        | 5 min  | Page     | [No records are consumed](#no-records-are-consumed)                         |
-| Dead-letter sends fail | `increase(kpipe_consumer_dlq_failed_total[5m]) > 0`                                                        | 0      | Page     | [Dead-letter sends fail](#dead-letter-sends-fail)                           |
-| Lag keeps growing      | `kpipe_consumer_lag > 1000 and deriv(kpipe_consumer_lag[15m]) > 0`                                         | 30 min | Page     | [Lag keeps growing](#lag-keeps-growing)                                     |
-| Records fail           | `rate(kpipe_consumer_records_failed_total[10m]) > 0.01 * rate(kpipe_consumer_records_received_total[10m])` | 10 min | Ticket   | [Records go to the dead-letter topic](#records-go-to-the-dead-letter-topic) |
-| Offset commits fail    | `increase(kpipe_consumer_offsets_commit_failures_total[15m]) > 0`                                          | 15 min | Ticket   | [The committed offset stops](#the-committed-offset-stops)                   |
+| Alert                  | Query                                                                                                                                         | For    | Severity | Go to                                                     |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------ | -------- | --------------------------------------------------------- |
+| Consumer unhealthy     | `kpipe_consumer_unhealthy > 0`                                                                                                                | 5 min  | Page     | [No records are consumed](#no-records-are-consumed)       |
+| Consumer gone          | `absent(kpipe_consumer_records_in_flight{messaging_consumer_group_name="<group>"})`                                                           | 5 min  | Page     | [No records are consumed](#no-records-are-consumed)       |
+| No records consumed    | `kpipe_consumer_lag > 0 unless rate(kpipe_consumer_records_received_total[5m]) > 0`                                                           | 5 min  | Page     | [No records are consumed](#no-records-are-consumed)       |
+| Dead-letter sends fail | `increase(kpipe_consumer_dlq_failed_total[5m]) > 0 or (kpipe_consumer_dlq_failed_total > 0 unless kpipe_consumer_dlq_failed_total offset 5m)` | 0      | Page     | [Dead-letter sends fail](#dead-letter-sends-fail)         |
+| Lag keeps growing      | `kpipe_consumer_lag > 1000 and deriv(kpipe_consumer_lag[15m]) > 0`                                                                            | 30 min | Page     | [Lag keeps growing](#lag-keeps-growing)                   |
+| Records fail           | `rate(kpipe_consumer_records_failed_total[10m]) > 0.01 * rate(kpipe_consumer_records_received_total[10m])`                                    | 10 min | Ticket   | [Records fail](#records-fail)                             |
+| Offset commits fail    | `increase(kpipe_consumer_offsets_commit_failures_total[15m]) > 0`                                                                             | 15 min | Ticket   | [The committed offset stops](#the-committed-offset-stops) |
 
-The `kpipe_consumer_unhealthy` metric counts the running consumers whose circuit breaker is open or whose Kafka polls
-keep failing. A consumer that stopped sends no metrics, so the second alert looks for a group without any consumer. It
-does not fire while one consumer of the group still runs, so also alert on containers that restart.
+- The first alert counts the running consumers whose circuit breaker is open or whose Kafka polls have failed for 30
+  seconds or more.
+- The second alert fires about 10 minutes after the last consumer of the group stops, because the collector keeps the
+  last value for 5 minutes. It does not fire while any consumer of the group still runs, so also alert on containers
+  that restart.
+- Consumers of the same group and topic in one process share their metrics. A consumer that stops receiving records can
+  therefore be hidden by another one that still receives them.
 
 Also set an alert on the consumer group's lag in your Kafka monitoring, because Kafka measures it from the committed
-offset. The `kpipe.consumer.lag` metric is measured from the last record KPipe fetched, so it stays low when records are
-fetched but their offsets are not committed.
+offset. When it grows and `kpipe.consumer.lag` does not, go to
+[The committed offset stops](#the-committed-offset-stops). The `kpipe.consumer.lag` metric is measured from the last
+record KPipe fetched, so it does not show records whose offsets are not committed.
+
+The rest of this page writes metric names as KPipe defines them. In Prometheus, the dots are underscores and counters
+end in `_total`, so `kpipe.consumer.dlq.failed` is `kpipe_consumer_dlq_failed_total`.
 
 ## No records are consumed
 
-1. Check whether the consumer stopped. If the process ended, or `health().running()` is false, find the last error in
-   the log.
+First, find out which of these states the consumer is in. The health endpoint and `handle.health()` show it directly. If
+you can't reach them, use the metric or the log line.
+
+| State                         | `health()`                           | Metric                                                 | Log line                       |
+| ----------------------------- | ------------------------------------ | ------------------------------------------------------ | ------------------------------ |
+| Stopped                       | `running` is false                   | `kpipe.consumer.records.in_flight` is missing          | See step 1                     |
+| Kafka polls fail              | `pollsFailing` is true               | `kpipe.consumer.poll.failures` went up                 | `Kafka poll failed`            |
+| Circuit breaker open          | `pauseSources` has `circuit_breaker` | `kpipe.consumer.circuit_breaker.state` is 1 for `open` | `Circuit breaker tripped`      |
+| Too many unfinished records   | `pauseSources` has `backpressure`    | `kpipe.consumer.backpressure.time` keeps rising        | `Backpressure triggered`       |
+| Paused by your code           | `pauseSources` has `manual`          | None                                                   | None                           |
+| Out of keys, in `KEY_ORDERED` | None                                 | None                                                   | `KEY_ORDERED dispatch stalled` |
+
+1. If the consumer stopped, find the last WARNING or ERROR line from `KPipeConsumer`.
    - `Kafka poll failed in a way this client cannot recover from` comes with the cause. With a
      `FencedInstanceIdException` or an `UnreleasedInstanceIdException`, two consumers use the same `group.instance.id`,
      so give each its own. With a `GroupAuthorizationException`, restore the group's ACL. Then restart the consumer.
    - `The consumer thread was interrupted` means that code in your operator or sink set the thread's interrupt flag, in
      `SEQUENTIAL` mode. Fix that code, and restart the consumer.
-2. If `health().pollsFailing()` is true, look for `Kafka poll failed` in the log. The exception gives the cause, e.g., a
-   missing ACL or wrong credentials.
-   - Fix the cause. The consumer then continues by itself and is healthy again within about a minute.
+2. If Kafka polls fail, the exception in the log gives the cause, for example a missing ACL or wrong credentials.
+   - Fix the cause. The consumer then continues by itself and is healthy again within about a minute. It logs
+     `Kafka polls are succeeding again`.
    - If it is still unhealthy after two minutes, restart it. With `group.protocol=consumer`, the Kafka client can leave
      its group for good without reporting it, and only a new client can join again.
-3. If `health().pauseSources()` is not empty, the consumer is paused.
-   - `CIRCUIT_BREAKER` means that too many records failed. Go to
-     [The circuit breaker opened](#the-circuit-breaker-opened).
-   - `MANUAL` means that your code called `pause()`. Call `resume()` to continue.
-   - `BACKPRESSURE` means that KPipe is holding too many unfinished records. Look for a call that hangs, as described in
-     [The committed offset stops](#the-committed-offset-stops).
-4. In `KEY_ORDERED` mode, look for `KEY_ORDERED dispatch stalled` in the log, and go to
-   [KEY_ORDERED dispatch stalled](#key_ordered-dispatch-stalled).
+3. If the circuit breaker is open, go to [The circuit breaker opened](#the-circuit-breaker-opened).
+4. If there are too many unfinished records, look for a call that hangs, as described in
+   [The committed offset stops](#the-committed-offset-stops).
+5. If your code called `pause()`, call `resume()` to continue.
+6. If the consumer is out of keys, go to [KEY_ORDERED dispatch stalled](#key_ordered-dispatch-stalled).
 
-## Records go to the dead-letter topic
+## Records fail
 
-The `kpipe.consumer.dlq.sent` metric counts these records. They are stored in the dead-letter topic and their offsets
-are committed, so the consumer continues with the next records.
+The `kpipe.consumer.records.failed` metric counts the records that failed after their retries. KPipe commits their
+offsets and continues with the next records. What happens to a failed record depends on your configuration.
+
+- With a dead-letter topic, KPipe stores the record there, and `kpipe.consumer.dlq.sent` counts it.
+- Without one, KPipe calls your error handler and skips the record. The default handler only logs a warning. To process
+  a skipped record again, read it from the source topic.
+
+If you have a dead-letter topic, follow these steps.
 
 1. Group the records by their `x-dlq-exception-class` header.
    - `MalformedRecordException` means that KPipe could not decode the bytes. Check whether a producer changed its format
@@ -89,11 +114,14 @@ in a system that your sink calls.
 
 1. Check the systems that your sink calls, and fix the one that fails. The log line `Circuit breaker tripped` shows the
    failure rate.
-2. Wait for `openDuration`. KPipe then lets records through again. The breaker closes if the first record succeeds, and
-   it opens again if the first record fails. You do not need to restart the consumer.
-3. Replay the dead-letter topic. It has the records that opened the breaker, and also the records that were already
-   being processed and failed. In `SEQUENTIAL` mode, the second group is at most the rest of the last poll. In the other
-   modes, it can be as many records as the high watermark allows.
+2. If the repair takes long, call `pause()` or stop the consumer. After each `openDuration`, KPipe fetches records again
+   to test the system, and the ones that fail go to the dead-letter topic, or are skipped if you have none.
+   - In `SEQUENTIAL` mode, each test sends at most the rest of one poll.
+   - In `PARALLEL` and `KEY_ORDERED` mode, each test can send as many records as the high watermark plus one poll, which
+     is 10,500 with the defaults.
+3. Wait for `openDuration` after the repair. The breaker closes when the first record succeeds. You do not need to
+   restart a consumer that is still running.
+4. Replay the records in the dead-letter topic, as described in [Records fail](#records-fail).
 
 Do not restart a consumer because its breaker is open, and do not use `health().healthy()` for a Kubernetes liveness
 probe. A restart does not fix the failing system. The new process also has to fail enough records to open its breaker
@@ -118,15 +146,16 @@ lower `max.poll.records`, because Kafka removes a consumer that polls too late f
 KPipe commits up to the first unfinished record in each partition. If one record never finishes, the committed offset
 stays there while later records are processed. No record is lost, but a restart processes the later records again.
 
-1. Run `kafka-consumer-groups.sh --bootstrap-server <broker> --describe --group <group>` twice, one minute apart. If a
-   partition's `CURRENT-OFFSET` did not change while its records were processed, the record at that offset is
-   unfinished.
+1. Run `kafka-consumer-groups.sh --bootstrap-server <broker> --describe --group <group>` twice. Wait at least twice the
+   commit interval in between, which is one minute with the default of 30 seconds. If a partition's `CURRENT-OFFSET` did
+   not change while its records were processed, the record at that offset is unfinished.
 2. If `kpipe.consumer.dlq.failed` went up, go to [Dead-letter sends fail](#dead-letter-sends-fail).
 3. If `kpipe.consumer.offsets.commit_failures` keeps going up, the commits themselves fail. The exceptions are in the
    log lines from `KafkaOffsetManager`. A few failures during a rebalance are normal.
 4. If neither metric changed, a call in your code probably hangs. Run
    `jcmd <pid> Thread.dump_to_file -overwrite /tmp/threads.txt` and search the file for your operator or sink. Do not
-   use `jstack`, because it does not list virtual threads.
+   use `jstack`, because it does not list virtual threads. If the image has no `jcmd`, run it from a container with a
+   JDK of the same version that shares the pod's processes and user.
 5. Restart the consumer to process the record again, and add a timeout to the call that hung. KPipe does not stop a call
    in your code.
 
@@ -157,8 +186,9 @@ Most of the 8 KB is the stack of the record's virtual thread. The test measures 
 an operator that calls a large client library needs more.
 
 For example, a `PARALLEL` consumer with the defaults holds up to 10,500 records, which is the high watermark plus one
-poll. These records need about 84 MB plus their decoded values, so with values of 20 KB each, plan for 300 MB. Then add
-the Kafka client's fetch buffers, which can take up to `fetch.max.bytes` (50 MB by default) for each broker.
+poll. They need up to 86 MB, plus each value twice, as the bytes from Kafka and as the decoded object. If both take 20
+KB, plan for about 510 MB. Then add the Kafka client's fetch buffers, which can take up to `fetch.max.bytes` (50 MB by
+default) for each broker.
 
 To use less memory, lower the high watermark first.
 

@@ -3,6 +3,7 @@ package io.github.eschizoid.kpipe.consumer;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import io.github.eschizoid.kpipe.pipeline.Pipeline;
 import io.github.eschizoid.kpipe.sink.BatchPolicy;
@@ -19,6 +20,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.common.TopicPartition;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /// The heap a consumer holds per record and per key, with empty values, so the payload comes on
@@ -33,6 +35,13 @@ class RetainedHeapTest {
   private static final long BYTES_PER_KEY_ORDERED_RECORD = 8_192;
   private static final long BYTES_PER_IDLE_KEY = 512;
   private static final long BYTES_PER_BUFFERED_RECORD = 512;
+
+  /// Without an explicit collection the measurement counts garbage.
+  @BeforeAll
+  static void explicitCollectionsMustWork() {
+    final var arguments = ManagementFactory.getRuntimeMXBean().getInputArguments();
+    assumeFalse(arguments.contains("-XX:+DisableExplicitGC"), "System.gc() does nothing on this JVM");
+  }
 
   @Test
   void aParallelRecordInFlight() throws Exception {

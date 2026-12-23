@@ -8,8 +8,9 @@
 #  3. The README's thirty-second example has not drifted from the compiled class it claims to be
 #     (every code line of the README block must appear in ReadmeQuickstart.java).
 #  4. No `///` doc comment has a line split onto a plain `//` line.
-#  5. docs/RUNBOOK.md names only things that exist: each metric is an instrument listed in
-#     docs/OBSERVABILITY.md, each log line and class is in the sources, and each anchor is a heading.
+#  5. docs/RUNBOOK.md names only things that exist: metrics with the type and labels they are
+#     exported with, log text, exceptions, headers, settings, health fields and headings. Its
+#     memory figures equal the limits in RetainedHeapTest.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 fail=0
@@ -111,32 +112,63 @@ fi
 if ! python3 - <<'PY'
 import pathlib, re, sys
 
-runbook = pathlib.Path("docs/RUNBOOK.md").read_text()
-sources = "\n".join(p.read_text() for p in pathlib.Path("lib").glob("*/src/main/java/**/*.java"))
-joined = re.sub(r'"\s*\+\s*"', "", sources)
-instruments = set(re.findall(r"^\| `(kpipe\.[a-z_.]+)`", pathlib.Path("docs/OBSERVABILITY.md").read_text(), re.M))
-prometheus = {name.replace(".", "_") for name in instruments}
+read = lambda path: pathlib.Path(path).read_text()
+runbook = read("docs/RUNBOOK.md")
+consumer = "lib/kpipe-consumer/src/{}/java/io/github/eschizoid/kpipe/consumer/"
+main = "\n".join(p.read_text() for p in pathlib.Path("lib").glob("*/src/main/java/**/*.java"))
+code = re.sub(r"(?m)^\s*//.*$", "", main)
+literals = re.sub(r'"\s*\+\s*"', "", code)
+everything = main + "\n".join(p.read_text() for p in pathlib.Path("lib").glob("*/src/test/java/**/*.java"))
 problems = []
 
-for name in sorted(set(re.findall(r"`(kpipe\.[a-z_]+\.[a-z_.]+)`", runbook))):
-    if name not in instruments:
-        problems.append(f"no such instrument: {name}")
-for name in sorted(set(re.findall(r"\bkpipe_consumer_[a-z_]+", runbook))):
-    if re.sub(r"(_seconds)?(_total|_bucket)?$", "", name) not in prometheus:
-        problems.append(f"no such Prometheus metric: {name}")
 
-# Text in backticks that contains a space and no code is a log line.
-for text in sorted(set(re.findall(r"`([A-Z][^`<>()=]* [^`<>()=]*)`", runbook))):
-    if text not in joined:
-        problems.append(f"no such log line: {text}")
-for name in sorted(set(re.findall(r"`with[A-Z]\w+", runbook))):
-    if name[1:] + "(" not in sources:
-        problems.append(f"no such setting: {name[1:]}")
+def check(what, names, exists):
+    problems.extend(f"no such {what}: {name}" for name in sorted(set(names)) if not exists(name))
+
+
+# Metrics: the OBSERVABILITY table gives each instrument's type and unit, which decide its
+# Prometheus name.
+instruments, prometheus = set(), set()
+for name, kind, unit in re.findall(
+    r"^\| `(kpipe\.[a-z_.]+)`\s*\| (\w+)[^|]*\| `([^`]+)`", read("docs/OBSERVABILITY.md"), re.M
+):
+    instruments.add(name)
+    base = name.replace(".", "_") + ("_seconds" if unit == "s" else "")
+    ends = {"Counter": ["_total"], "UpDownCounter": [""], "Histogram": ["_bucket", "_count", "_sum"]}[kind]
+    prometheus.update(base + end for end in ends)
+check("instrument", re.findall(r"`(kpipe\.consumer\.[a-z_.]+)`", runbook), instruments.__contains__)
+check("Prometheus metric", re.findall(r"\bkpipe_consumer_\w+", runbook), prometheus.__contains__)
+labels = {key.replace(".", "_") for key in re.findall(r'stringKey\("([^"]+)"\)', code)}
+check("metric label", re.findall(r"[{,](\w+)=\"", runbook), labels.__contains__)
+
+# Text in backticks with a space and no code in it is a log line. Quote only its fixed part.
+check("log text", re.findall(r"`([A-Z][^`<>()=]* [^`<>()=]*)`", runbook), literals.__contains__)
+check("exception", re.findall(r"`(\w+(?:Exception|Error))`", runbook), lambda n: re.search(rf"\b{n}\b", everything))
+check("header", re.findall(r"`(x-dlq-[a-z-]+)`", runbook), lambda n: f'"{n}"' in code)
+check("setting", re.findall(r"`(with[A-Z]\w+)", runbook), lambda n: f" {n}(" in code)
+
+health = read(consumer.format("main") + "HealthSnapshot.java")
+fields = re.findall(r"health\(\)\.(\w+)\(", runbook) + re.findall(r"`(\w+)` (?:is (?:true|false)|has) ", runbook)
+check("health field", fields, lambda n: re.search(rf"\b{n}\b(?=[,(\n]| \w)", re.sub(r"(?m)^\s*//.*$", "", health)))
+sources = re.findall(r"^\s+([A-Z_]+)[,;]", read(consumer.format("main") + "PauseSource.java"), re.M)
+check("pause source", re.findall(r"`pauseSources` has `(\w+)`", runbook), lambda n: n.upper() in sources)
 
 slug = lambda heading: re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
-anchors = {slug(h) for h in re.findall(r"^#+ (.*)$", runbook, re.M)}
-for anchor in sorted(set(re.findall(r"\]\(#([^)]+)\)", runbook)) - anchors):
-    problems.append(f"no such heading: #{anchor}")
+headings = {slug(h) for h in re.findall(r"^#+ (.*)$", runbook, re.M)}
+check("heading", re.findall(r"\]\(#([^)]+)\)", runbook), headings.__contains__)
+
+limits = dict(re.findall(r"(BYTES_PER_\w+) = ([\d_]+)", read(consumer.format("test") + "RetainedHeapTest.java")))
+rows = {
+    "A record in process": ["BYTES_PER_PARALLEL_RECORD", "BYTES_PER_KEY_ORDERED_RECORD"],
+    "A record that waits in a batch": ["BYTES_PER_BUFFERED_RECORD"],
+    "A key without unfinished records": ["BYTES_PER_IDLE_KEY"],
+}
+for row, names in rows.items():
+    figure = re.search(rf"^\| {row}[^|]*\| (\d+) (KB|bytes)", runbook, re.M)
+    published = int(figure[1]) * (1024 if figure[2] == "KB" else 1) if figure else None
+    for name in names:
+        if published != int(limits[name].replace("_", "")):
+            problems.append(f"'{row}' says {published} bytes, but {name} is {limits[name]}")
 
 print("\n".join(f"RUNBOOK: {p}" for p in problems), end="\n" if problems else "")
 sys.exit(1 if problems else 0)
