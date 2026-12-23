@@ -53,7 +53,7 @@ public record AvroConsoleSink<T>(Schema schema) implements MessageSink<T> {
       writer.write(record, encoder);
       encoder.flush();
       return outputStream.toString(StandardCharsets.UTF_8);
-    } catch (final Exception e) {
+    } catch (final Exception | StackOverflowError e) {
       LOGGER.log(Level.ERROR, "Failed to parse Avro data", e);
       return "";
     }

@@ -1,13 +1,16 @@
 package io.github.eschizoid.kpipe.format.json;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.eschizoid.kpipe.pipeline.MalformedRecordException;
+import io.github.eschizoid.kpipe.pipeline.NonRetryableException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /// Payload-shape edge cases for [JsonFormat]: oversized documents, truncated UTF-8 input, and
@@ -62,8 +65,6 @@ class JsonFormatEdgeCasesTest {
     assertDecodeFailure(unbalanced);
   }
 
-  /// Asserts the input fails as the format's own decode error: a [MalformedRecordException] whose
-  /// message carries the `JsonFormat.deserialize failed` prefix.
   /// fastjson2 throws `ArrayIndexOutOfBoundsException`, not `JSONException`, on a truncated UTF-8
   /// sequence; it is still bad bytes.
   @Test
@@ -71,6 +72,55 @@ class JsonFormatEdgeCasesTest {
     assertDecodeFailure(new byte[] { (byte) 0xee, (byte) 0x82 });
   }
 
+  /// The parser's own nesting limit rejects the document before its recursion can exhaust the
+  /// stack.
+  @Test
+  void deeplyNestedArraysThrow() {
+    final var depth = 200_000;
+    final var nested = "{\"a\":" + "[".repeat(depth) + "]".repeat(depth) + "}";
+    assertDecodeFailure(nested.getBytes(StandardCharsets.UTF_8));
+  }
+
+  /// Nesting below the parser's limit still exhausts a small stack. The document then fails as
+  /// bad bytes, and a map that deep fails to encode without a retry.
+  @Test
+  void nestingThatExhaustsASmallStackFailsAsABadRecord() throws InterruptedException {
+    final var depth = 2_000;
+    final var nested = ("{\"a\":".repeat(depth) + "1" + "}".repeat(depth)).getBytes(StandardCharsets.UTF_8);
+    Map<String, Object> map = Map.of("a", 1);
+    for (int level = 1; level < depth; level++) map = Map.of("a", map);
+    final var deepest = map;
+    final var decodeFailure = new AtomicReference<Throwable>();
+    final var encodeFailure = new AtomicReference<Throwable>();
+
+    final var smallStack = new Thread(
+      null,
+      () -> {
+        try {
+          JsonFormat.INSTANCE.deserialize(nested);
+        } catch (final Throwable t) {
+          decodeFailure.set(t);
+        }
+        try {
+          JsonFormat.INSTANCE.serialize(deepest);
+        } catch (final Throwable t) {
+          encodeFailure.set(t);
+        }
+      },
+      "small-stack",
+      256 * 1024
+    );
+    smallStack.start();
+    smallStack.join();
+
+    assertInstanceOf(MalformedRecordException.class, decodeFailure.get());
+    assertInstanceOf(StackOverflowError.class, decodeFailure.get().getCause());
+    assertInstanceOf(NonRetryableException.class, encodeFailure.get());
+    assertInstanceOf(StackOverflowError.class, encodeFailure.get().getCause());
+  }
+
+  /// Asserts the input fails as the format's own decode error: a [MalformedRecordException] whose
+  /// message carries the `JsonFormat.deserialize failed` prefix.
   private static void assertDecodeFailure(final byte[] data) {
     final var ex = assertThrows(MalformedRecordException.class, () -> JsonFormat.INSTANCE.deserialize(data));
     assertTrue(
