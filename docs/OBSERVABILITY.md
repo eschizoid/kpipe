@@ -31,14 +31,9 @@ partition counts as a failure, because Kafka rejects that commit. A custom `Offs
 commits are not counted.
 
 `pollFailures()` counts the Kafka polls that threw, for example because an ACL denies the topic. The consumer keeps
-polling, after a delay that grows from 100 ms to 10 seconds, so it recovers once the cause is fixed.
-
-`m.lag()` and `m.lag("orders")` give the offsets between the consumer's position and the end of the log (the high
-watermark, or the last stable offset under `read_committed`), summed over its assigned partitions. The poll loop reads
-them at most once a second. A fetching partition's lag comes from the client's fetch state; the Kafka client may ask the
-broker for a partition's end offset when it does not know it yet, and logs that request at INFO. A paused partition is
-not fetched, so its lag is read from the broker's end offsets instead, with a 100 ms timeout; a partition whose lag
-cannot be read keeps its last value.
+polling, after a delay that grows from 100 ms to 10 seconds, so it recovers once the cause is fixed. It logs the first
+failure and then at most one every 10 seconds. Some failures end the Kafka client for good, and the consumer stops on
+those; see the failure matrix in [GUARANTEES.md](GUARANTEES.md#failure-matrix).
 
 ## Logging metrics
 
@@ -239,7 +234,8 @@ try (final var handle = KPipe.json("orders", props).toConsole().start();
 ```
 
 Each `GET` reads one snapshot and answers `200` when it is healthy, `503` otherwise. A consumer is healthy while it
-runs, its circuit breaker is not open and its Kafka polls have not been failing for 30 seconds or more:
+runs, its circuit breaker is not open and its Kafka polls have not been failing for 30 seconds or more. After the cause
+is fixed, it is healthy again once polls have succeeded for 20 seconds, or 40 if a topic was denied:
 
 ```json
 {

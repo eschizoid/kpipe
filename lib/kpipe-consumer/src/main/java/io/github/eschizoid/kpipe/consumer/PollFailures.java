@@ -3,12 +3,13 @@ package io.github.eschizoid.kpipe.consumer;
 import java.time.Duration;
 import java.util.function.LongSupplier;
 
-/// Tracks a run of failed Kafka polls: how long to wait before the next one, and whether the run
-/// has lasted long enough to call the consumer unhealthy.
+/// Tracks a run of failed Kafka polls: how long to wait before the next one, when to log, and
+/// whether the run has lasted long enough to call the consumer unhealthy.
 ///
-/// An empty poll does not end a run. A client whose access to a topic is denied can return empty
-/// polls between the ones that throw, so a run ends when a poll returns records, or once
-/// [#QUIET_PERIOD] passes without a failure.
+/// A poll that returns proves little. A client that is denied one topic returns records from the
+/// others, and on the classic protocol it throws once and then returns empty polls. So a run ends
+/// only through [#end], which the consumer calls once [#quiet] holds and it has checked what
+// failed.
 ///
 /// The consumer thread reports the polls; any thread may read [#persistent].
 final class PollFailures {
@@ -16,51 +17,79 @@ final class PollFailures {
   static final Duration FIRST_DELAY = Duration.ofMillis(100);
   static final Duration MAX_DELAY = Duration.ofSeconds(10);
   static final Duration UNHEALTHY_AFTER = Duration.ofSeconds(30);
-  /// Longer than [#MAX_DELAY], so a run cannot lapse while the consumer waits to retry, and
-  /// shorter than [#UNHEALTHY_AFTER], so a single failure never makes the consumer unhealthy.
+  static final Duration LOG_INTERVAL = Duration.ofSeconds(10);
+  /// Longer than [#MAX_DELAY], so a run is not quiet just because the consumer waits to retry.
   static final Duration QUIET_PERIOD = Duration.ofSeconds(20);
 
-  private record Run(long firstNanos, long lastNanos, Duration delay) {}
+  /// What to do after a failed poll.
+  ///
+  /// @param delay how long to wait before polling again
+  /// @param log whether to log the failure; the ones between two log lines are only counted
+  record Retry(Duration delay, boolean log) {}
+
+  private record Run(long firstNanos, long lastNanos) {}
 
   private final LongSupplier clock;
+  private final Duration maxDelay;
   private volatile Run run;
+  private Duration delay = Duration.ZERO;
+  private long loggedNanos;
+  /// Whether a poll has returned since the last failure.
+  private boolean returned;
 
   /// @param clock a monotonic clock in nanoseconds
-  PollFailures(final LongSupplier clock) {
+  /// @param maxPollInterval the consumer's `max.poll.interval.ms`; the delay stays well below it,
+  // so
+  ///     the wait does not get the consumer removed from its group
+  PollFailures(final LongSupplier clock, final Duration maxPollInterval) {
     this.clock = clock;
+    final var third = maxPollInterval.dividedBy(3);
+    this.maxDelay = third.compareTo(MAX_DELAY) < 0 ? third : MAX_DELAY;
   }
 
   /// Records a failed poll.
-  ///
-  /// @return how long to wait before polling again
-  Duration failed() {
+  Retry failed() {
     final var now = clock.getAsLong();
     final var previous = run;
-    if (previous == null) {
-      run = new Run(now, now, FIRST_DELAY);
-      return FIRST_DELAY;
-    }
-    final var doubled = previous.delay().multipliedBy(2);
-    final var delay = doubled.compareTo(MAX_DELAY) > 0 ? MAX_DELAY : doubled;
-    run = new Run(previous.firstNanos(), now, delay);
-    return delay;
+    final var log = previous == null || now - loggedNanos >= LOG_INTERVAL.toNanos();
+    if (log) loggedNanos = now;
+    run = new Run(previous == null ? now : previous.firstNanos(), now);
+    final var next = delay.isZero() ? FIRST_DELAY : delay.multipliedBy(2);
+    delay = next.compareTo(maxDelay) > 0 ? maxDelay : next;
+    returned = false;
+    return new Retry(delay, log);
   }
 
-  /// Records a poll that returned.
+  /// Records a poll that returned. With records, the delay starts over, so one failing topic does
+  /// not slow the others down. The run goes on either way.
   ///
-  /// @param records whether it returned any record
-  /// @return `true` when it ended a run of failures
-  boolean returned(final boolean records) {
-    final var current = run;
-    if (current == null) return false;
-    if (!records && clock.getAsLong() - current.lastNanos() < QUIET_PERIOD.toNanos()) return false;
-    run = null;
-    return true;
+  /// @param records whether the poll returned any record
+  void returned(final boolean records) {
+    returned = true;
+    if (records) delay = Duration.ZERO;
   }
 
-  /// Whether polls have been failing for at least [#UNHEALTHY_AFTER].
+  /// Whether a run is open, polls return again, and none has failed for [#QUIET_PERIOD].
+  boolean quiet() {
+    final var current = run;
+    return current != null && returned && clock.getAsLong() - current.lastNanos() >= QUIET_PERIOD.toNanos();
+  }
+
+  /// Keeps a quiet run open, because what failed is still failing or has only just been retried.
+  void extend() {
+    run = new Run(run.firstNanos(), clock.getAsLong());
+  }
+
+  /// Ends the run.
+  void end() {
+    run = null;
+    delay = Duration.ZERO;
+  }
+
+  /// Whether the failures in the open run span at least [#UNHEALTHY_AFTER]. One failure spans no
+  /// time, however long the poll after it takes.
   boolean persistent() {
     final var current = run;
-    return current != null && clock.getAsLong() - current.firstNanos() >= UNHEALTHY_AFTER.toNanos();
+    return current != null && current.lastNanos() - current.firstNanos() >= UNHEALTHY_AFTER.toNanos();
   }
 }

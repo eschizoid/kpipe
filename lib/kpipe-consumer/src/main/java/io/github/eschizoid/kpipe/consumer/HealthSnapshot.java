@@ -21,8 +21,8 @@ import java.util.Set;
 /// @param running        the consumer has started and is not shutting down, paused or not
 /// @param pauseSources   the sources holding a pause, in declaration order; empty when not paused
 /// @param circuitBreaker the circuit breaker's state; `CLOSED` when no breaker is configured
-/// @param pollsFailing   Kafka polls have been failing for 30 seconds or more, so nothing is
-///     consumed; the consumer keeps retrying
+/// @param pollsFailing   Kafka polls have been failing for 30 seconds or more, so at least one
+///     topic is not consumed; the consumer keeps retrying
 public record HealthSnapshot(
   boolean running,
   Set<PauseSource> pauseSources,

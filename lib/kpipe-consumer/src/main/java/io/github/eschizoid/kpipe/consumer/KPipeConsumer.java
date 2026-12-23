@@ -6,16 +6,25 @@ import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.time.Duration;
 import java.util.*;
+import java.util.HashSet;
+import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
 import org.apache.kafka.clients.consumer.*;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.producer.*;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.ApiException;
 import org.apache.kafka.common.errors.FencedInstanceIdException;
 import org.apache.kafka.common.errors.InterruptException;
+import org.apache.kafka.common.errors.RetriableException;
+import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.errors.WakeupException;
 
 /// A functional-style Kafka consumer that processes records using a provided function.
@@ -104,6 +113,12 @@ public class KPipeConsumer implements AutoCloseable {
   /// metric events through a HealthMetricsObserver bound to the counters.
   private final ConsumerHealthController healthController;
   private final PollFailures pollFailures;
+  /// Topics a poll was denied and that have not been allowed since. Consumer thread only.
+  private final Set<String> deniedTopics = new HashSet<>();
+  /// Whether the consumer uses Kafka's `consumer` group protocol rather than `classic`.
+  private final boolean consumerGroupProtocol;
+  private static final Duration TOPIC_CHECK_TIMEOUT = Duration.ofSeconds(2);
+  private static final Duration MAX_PARK = Duration.ofMillis(250);
 
   private final KPipeProducer<byte[], byte[]> kpipeProducer;
 
@@ -262,7 +277,13 @@ public class KPipeConsumer implements AutoCloseable {
       this.exporter = new GuardedMetricsExporter(settings.metricsExporter());
       this.consumerGroup = builder.kafkaProps.getProperty("group.id");
 
-      this.pollFailures = new PollFailures(builder.pollFailureClock);
+      this.pollFailures = new PollFailures(
+        builder.pollFailureClock,
+        Duration.ofMillis(maxPollIntervalMillis(builder.kafkaProps))
+      );
+      this.consumerGroupProtocol = "consumer".equalsIgnoreCase(
+        String.valueOf(builder.kafkaProps.get(ConsumerConfig.GROUP_PROTOCOL_CONFIG))
+      );
       this.healthController = new ConsumerHealthController(
         bp,
         settings.circuitBreaker(),
@@ -541,7 +562,7 @@ public class KPipeConsumer implements AutoCloseable {
 
     if (offsetManager != null) offsetManager.start();
     batchWrappers.values().forEach(BatchPipelineWrapper::start);
-    kafkaConsumer.subscribe(topics, pausingOnAssign(rebalanceListener, this::isPaused, kafkaConsumer));
+    subscribe();
 
     final var threadLabel = topics.size() == 1 ? topics.iterator().next() : "topics-%d".formatted(topics.size());
     final var thread = Thread.ofVirtual()
@@ -592,13 +613,6 @@ public class KPipeConsumer implements AutoCloseable {
             sampleLag();
             if (records != null && !records.isEmpty()) processRecords(records);
           }
-        } catch (final FencedInstanceIdException e) {
-          LOGGER.log(
-            Level.ERROR,
-            "Another consumer joined the group with this consumer's group.instance.id; stopping, because Kafka " +
-              "will not let this one consume again",
-            e
-          );
         } catch (final Exception e) {
           if (isRunning()) LOGGER.log(Level.WARNING, "Error in consumer thread", e);
         } finally {
@@ -1294,32 +1308,130 @@ public class KPipeConsumer implements AutoCloseable {
 
   private ConsumerRecords<byte[], byte[]> pollRecords(final Duration timeout) {
     try {
+      // Before the poll, so nothing this throws can lose records a poll has already returned.
+      if (pollFailures.quiet()) checkPollsRecovered();
       final var records = kafkaConsumer.poll(timeout);
-      if (pollFailures.returned(!records.isEmpty())) LOGGER.log(Level.INFO, "Kafka polls are succeeding again");
+      pollFailures.returned(!records.isEmpty());
       return records;
     } catch (final WakeupException e) {
       // Expected during shutdown, no need to log
       return null;
     } catch (final InterruptException e) {
-      // Propagate interruption
-      Thread.currentThread().interrupt();
+      stopOnInterrupt();
       return null;
-    } catch (final FencedInstanceIdException e) {
-      throw e;
     } catch (final Exception e) {
-      if (isRunning()) waitAfterFailedPoll(e);
+      if (isRunning()) pollFailed(e);
       return null;
     }
   }
 
-  /// Counts and logs a failed poll, then waits before the loop polls again. Most failures end when
-  /// someone restores an ACL, a credential or a broker, so the consumer keeps trying, at a rate
-  /// that floods neither the log nor the broker. `close()` and a pause edge unpark the thread, so
-  /// neither waits for the delay.
-  private void waitAfterFailedPoll(final Exception failure) {
+  /// An interruption while the consumer runs begins a shutdown. The client throws on every poll
+  /// while the flag is set, so going on would spin. The flag is cleared for the teardown, which
+  /// commits offsets and leaves the group; one that arrives during a shutdown is kept, because
+  /// `close()` uses it to cut a teardown short.
+  private void stopOnInterrupt() {
+    if (!isRunning()) {
+      Thread.currentThread().interrupt();
+      return;
+    }
+    LOGGER.log(Level.WARNING, "The consumer thread was interrupted; stopping the consumer");
+    Thread.interrupted();
+    transitionToClosing();
+  }
+
+  /// Handles a poll that threw. The Kafka client cannot recover from some failures, and the
+  /// consumer stops on those, so the process can be restarted. The others end when someone restores
+  /// an ACL, a credential or a broker, so the consumer keeps trying, at a rate that floods neither
+  /// the log nor the broker.
+  private void pollFailed(final Exception failure) {
     counters.pollFailed();
-    final var delay = pollFailures.failed();
-    LOGGER.log(Level.WARNING, "Kafka poll failed; polling again in %d ms".formatted(delay.toMillis()), failure);
-    LockSupport.parkNanos(delay.toNanos());
+    if (endsTheClient(failure)) {
+      LOGGER.log(Level.ERROR, "Kafka poll failed in a way this client cannot recover from; stopping", failure);
+      transitionToClosing();
+      return;
+    }
+    if (failure instanceof TopicAuthorizationException denied) deniedTopics.addAll(denied.unauthorizedTopics());
+    final var retry = pollFailures.failed();
+    LOGGER.log(
+      retry.log() ? Level.WARNING : Level.DEBUG,
+      "Kafka poll failed; polling again in %d ms".formatted(retry.delay().toMillis()),
+      failure
+    );
+    waitWhileRunning(retry.delay());
+  }
+
+  /// Whether the client can never consume again after `failure`. A fenced member cannot on either
+  /// protocol. On the consumer group protocol the client leaves the group for good after any group
+  /// error it does not retry itself, throws once and then returns empty polls. A denied topic is
+  /// not a group error.
+  private boolean endsTheClient(final Exception failure) {
+    if (failure instanceof FencedInstanceIdException) return true;
+    return (
+      consumerGroupProtocol &&
+      failure instanceof ApiException &&
+      !(failure instanceof RetriableException) &&
+      !(failure instanceof TopicAuthorizationException)
+    );
+  }
+
+  /// Decides whether a run of failed polls is over, once none has failed for a while. Quiet polls
+  /// do not show that a denied topic is allowed again: on the classic protocol the client joins the
+  /// group without the topic and does not ask for it again until its metadata expires. So each
+  /// denied topic is asked for here, and once all are allowed the consumer subscribes anew to be
+  /// assigned those it is missing.
+  private void checkPollsRecovered() {
+    if (!deniedTopics.isEmpty()) {
+      pollFailures.extend();
+      if (!deniedTopics.stream().allMatch(this::allowed)) return;
+      final var assigned = kafkaConsumer.assignment().stream().map(TopicPartition::topic).collect(Collectors.toSet());
+      final var missing = !assigned.containsAll(deniedTopics);
+      deniedTopics.clear();
+      if (missing && !consumerGroupProtocol) {
+        kafkaConsumer.unsubscribe();
+        subscribe();
+      }
+      return;
+    }
+    pollFailures.end();
+    LOGGER.log(Level.INFO, "Kafka polls are succeeding again");
+  }
+
+  private boolean allowed(final String topic) {
+    try {
+      kafkaConsumer.partitionsFor(topic, TOPIC_CHECK_TIMEOUT);
+      return true;
+    } catch (final WakeupException | InterruptException e) {
+      throw e;
+    } catch (final KafkaException e) {
+      LOGGER.log(Level.WARNING, "Topic {0} is still not available: {1}", topic, e.getMessage());
+      return false;
+    }
+  }
+
+  private void subscribe() {
+    kafkaConsumer.subscribe(topics, pausingOnAssign(rebalanceListener, this::isPaused, kafkaConsumer));
+  }
+
+  /// The configured `max.poll.interval.ms`, or Kafka's default when it is not set. A value that is
+  /// not a number is reported by the Kafka client when it is built.
+  private static long maxPollIntervalMillis(final Properties props) {
+    final var value = props.get(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG);
+    try {
+      return value == null ? 300_000 : Long.parseLong(value.toString().trim());
+    } catch (final NumberFormatException e) {
+      return 300_000;
+    }
+  }
+
+  /// Waits for `time`, or until the consumer stops running or its thread is interrupted. It parks
+  // in
+  /// short steps, because an unpark from `close()` can be used up before the thread parks.
+  private void waitWhileRunning(final Duration time) {
+    final var deadline = System.nanoTime() + time.toNanos();
+    while (isRunning() && !Thread.currentThread().isInterrupted()) {
+      final var left = deadline - System.nanoTime();
+      if (left <= 0) return;
+      LockSupport.parkNanos(Math.min(left, MAX_PARK.toNanos()));
+    }
   }
 }

@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
@@ -18,100 +19,206 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.FencedInstanceIdException;
+import org.apache.kafka.common.errors.GroupAuthorizationException;
+import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.junit.jupiter.api.Test;
 
 /// A consumer whose Kafka polls throw retries at a bounded rate, says so in its health and
-/// metrics, and carries on when the polls succeed again.
+/// metrics, carries on when the cause is fixed, and stops when the client cannot recover.
 class PollFailureTest {
 
   private static final String TOPIC = "denied";
+  private static final TopicPartition PARTITION = new TopicPartition(TOPIC, 0);
   private static final Duration AWAIT = Duration.ofSeconds(10);
 
-  private final AtomicLong polls = new AtomicLong();
   private final AtomicLong clock = new AtomicLong();
-  private final AtomicReference<KafkaException> failure = new AtomicReference<>();
+  private final FailingConsumer kafka = new FailingConsumer();
+
+  /// A MockConsumer whose polls throw what the test sets.
+  private static final class FailingConsumer extends MockConsumer<byte[], byte[]> {
+
+    final AtomicLong polls = new AtomicLong();
+    final AtomicLong subscriptions = new AtomicLong();
+    final AtomicReference<KafkaException> failure = new AtomicReference<>();
+    /// Throw the failure once and then return empty polls, as the classic protocol does for a
+    /// denied topic.
+    final AtomicBoolean throwOnce = new AtomicBoolean();
+    final AtomicBoolean topicDenied = new AtomicBoolean();
+
+    FailingConsumer() {
+      super("earliest");
+    }
+
+    @Override
+    public synchronized void subscribe(final Collection<String> topics, final ConsumerRebalanceListener listener) {
+      subscriptions.incrementAndGet();
+      if (topicDenied.get()) return;
+      super.subscribe(topics, listener);
+      rebalance(List.of(PARTITION));
+      updateBeginningOffsets(Map.of(PARTITION, 0L));
+      addRecord(new ConsumerRecord<>(TOPIC, 0, 0L, "k".getBytes(UTF_8), "v".getBytes(UTF_8)));
+    }
+
+    @Override
+    public synchronized ConsumerRecords<byte[], byte[]> poll(final Duration timeout) {
+      polls.incrementAndGet();
+      if (Thread.currentThread().isInterrupted()) throw new InterruptException(new InterruptedException());
+      final var thrown = throwOnce.get() ? failure.getAndSet(null) : failure.get();
+      if (thrown != null) throw thrown;
+      if (topicDenied.get()) return ConsumerRecords.empty();
+      return super.poll(timeout);
+    }
+
+    @Override
+    public synchronized List<PartitionInfo> partitionsFor(final String topic, final Duration timeout) {
+      if (topicDenied.get()) throw new TopicAuthorizationException(Set.of(topic));
+      return List.of();
+    }
+  }
 
   @Test
   void failedPollsAreRetriedAtABoundedRateUntilTheySucceed() throws InterruptedException {
-    failure.set(new TopicAuthorizationException(Set.of(TOPIC)));
-    try (final var consumer = consumer()) {
+    kafka.failure.set(new GroupAuthorizationException("denied"));
+    try (final var consumer = consumer("classic", ProcessingMode.PARALLEL)) {
       consumer.start();
       Thread.sleep(1_000);
 
       // The delays before the first five polls add up to 1.5 seconds.
-      assertTrue(polls.get() <= 5, () -> polls.get() + " polls in about a second");
-      assertEquals(polls.get(), consumer.metrics().pollFailures(), 1);
+      assertTrue(kafka.polls.get() <= 5, () -> kafka.polls.get() + " polls in about a second");
       assertTrue(consumer.health().healthy(), "a short run of failures leaves the consumer healthy");
 
-      clock.addAndGet(PollFailures.UNHEALTHY_AFTER.toNanos());
-      assertTrue(consumer.health().pollsFailing());
+      pass(PollFailures.UNHEALTHY_AFTER);
+      TestAwaits.pollUntil(() -> consumer.health().pollsFailing(), AWAIT, "the run lasts too long");
       assertFalse(consumer.health().healthy());
       assertTrue(consumer.isRunning(), "it keeps trying");
 
-      failure.set(null);
+      kafka.failure.set(null);
       TestAwaits.pollUntil(() -> consumer.metrics().records().processed() == 1L, AWAIT, "the record processed");
-      assertTrue(consumer.health().healthy());
+      pass(PollFailures.QUIET_PERIOD);
+      TestAwaits.pollUntil(() -> consumer.health().healthy(), AWAIT, "healthy again");
+      assertEquals(1L, kafka.subscriptions.get(), "no topic was denied, so the subscription stays");
+    }
+  }
+
+  /// The classic protocol throws once for a denied topic, then joins the group without it, and
+  /// every later poll is empty. The consumer asks for the topic itself, so it stays unhealthy while
+  /// the topic is denied, and subscribes anew once it is allowed.
+  @Test
+  void aTopicDeniedOnceStaysAFailureUntilItIsAllowed() throws InterruptedException {
+    kafka.failure.set(new TopicAuthorizationException(Set.of(TOPIC)));
+    kafka.throwOnce.set(true);
+    kafka.topicDenied.set(true);
+    try (final var consumer = consumer("classic", ProcessingMode.PARALLEL)) {
+      consumer.start();
+      TestAwaits.pollUntil(() -> consumer.metrics().pollFailures() == 1L, AWAIT, "the one failed poll");
+      TestAwaits.pollUntil(
+        () -> {
+          pass(PollFailures.QUIET_PERIOD);
+          return consumer.health().pollsFailing();
+        },
+        AWAIT,
+        "the quiet consumer is still failing"
+      );
+
+      kafka.topicDenied.set(false);
+      TestAwaits.pollUntil(
+        () -> {
+          pass(PollFailures.QUIET_PERIOD);
+          return consumer.metrics().records().processed() == 1L && consumer.health().healthy();
+        },
+        AWAIT,
+        "the topic consumed and the consumer healthy"
+      );
+      assertEquals(2L, kafka.subscriptions.get());
     }
   }
 
   /// Kafka never lets a fenced member consume again, so retrying cannot help.
   @Test
   void aFencedConsumerStops() throws InterruptedException {
-    failure.set(new FencedInstanceIdException("another member has this group.instance.id"));
-    try (final var consumer = consumer()) {
-      consumer.start();
-      TestAwaits.pollUntil(() -> !consumer.isRunning(), AWAIT, "the consumer stops");
+    assertStops(new FencedInstanceIdException("another member has this group.instance.id"), "classic");
+  }
 
+  /// On this protocol the client leaves the group for good after such an error, where the classic
+  /// one can still recover.
+  @Test
+  void aGroupErrorStopsAConsumerOnTheConsumerProtocol() throws InterruptedException {
+    assertStops(new GroupAuthorizationException("denied"), "consumer");
+  }
+
+  private void assertStops(final KafkaException failure, final String protocol) throws InterruptedException {
+    kafka.failure.set(failure);
+    try (final var consumer = consumer(protocol, ProcessingMode.PARALLEL)) {
+      consumer.start();
+
+      assertTrue(consumer.awaitShutdown(AWAIT), "the consumer stops");
       assertFalse(consumer.health().healthy());
-      assertEquals(1L, polls.get());
+      assertEquals(1L, kafka.polls.get());
+      assertEquals(1L, consumer.metrics().pollFailures());
+    }
+  }
+
+  @Test
+  void aDeniedTopicDoesNotStopAConsumerOnTheConsumerProtocol() throws InterruptedException {
+    kafka.failure.set(new TopicAuthorizationException(Set.of(TOPIC)));
+    try (final var consumer = consumer("consumer", ProcessingMode.PARALLEL)) {
+      consumer.start();
+      TestAwaits.pollUntil(() -> consumer.metrics().pollFailures() >= 3L, AWAIT, "it keeps trying");
+
+      assertTrue(consumer.isRunning());
+    }
+  }
+
+  /// In SEQUENTIAL mode the sink runs on the consumer thread, and the client throws on every poll
+  /// while that thread's interrupt flag is set.
+  @Test
+  void anInterruptLeftOnTheConsumerThreadStopsTheConsumer() throws InterruptedException {
+    try (final var consumer = consumer("classic", ProcessingMode.SEQUENTIAL)) {
+      consumer.start();
+
+      assertTrue(consumer.awaitShutdown(AWAIT), "the consumer stops");
+      assertTrue(kafka.polls.get() <= 3, () -> kafka.polls.get() + " polls");
     }
   }
 
   @Test
   void closingDoesNotWaitOutTheDelay() throws InterruptedException {
-    failure.set(new TopicAuthorizationException(Set.of(TOPIC)));
-    final var consumer = consumer();
+    kafka.failure.set(new GroupAuthorizationException("denied"));
+    final var consumer = consumer("classic", ProcessingMode.PARALLEL);
     consumer.start();
-    // After the fifth failure the consumer waits 1.6 seconds.
-    TestAwaits.pollUntil(() -> consumer.metrics().pollFailures() == 5L, AWAIT, "five failed polls");
+    // From the sixth failure on, each wait is at least 3.2 seconds.
+    TestAwaits.pollUntil(() -> consumer.metrics().pollFailures() >= 6L, AWAIT, "six failed polls");
 
     final var start = System.nanoTime();
     consumer.close();
     final var elapsed = Duration.ofNanos(System.nanoTime() - start);
-    assertTrue(elapsed.compareTo(Duration.ofMillis(1_200)) < 0, () -> "close took " + elapsed);
+    assertTrue(elapsed.compareTo(Duration.ofSeconds(2)) < 0, () -> "close took " + elapsed);
   }
 
-  private KPipeConsumer consumer() {
-    final var mock = new MockConsumer<byte[], byte[]>("earliest") {
-      @Override
-      public synchronized void subscribe(final Collection<String> topics) {}
+  private void pass(final Duration time) {
+    clock.addAndGet(time.toNanos());
+  }
 
-      @Override
-      public synchronized void subscribe(final Collection<String> topics, final ConsumerRebalanceListener cb) {}
-
-      @Override
-      public synchronized ConsumerRecords<byte[], byte[]> poll(final Duration timeout) {
-        polls.incrementAndGet();
-        final var thrown = failure.get();
-        if (thrown != null) throw thrown;
-        return super.poll(timeout);
-      }
-    };
-    final var partition = new TopicPartition(TOPIC, 0);
-    mock.assign(List.of(partition));
-    mock.updateBeginningOffsets(Map.of(partition, 0L));
-    mock.addRecord(new ConsumerRecord<>(TOPIC, 0, 0L, "k".getBytes(UTF_8), "v".getBytes(UTF_8)));
+  private KPipeConsumer consumer(final String protocol, final ProcessingMode mode) {
     final var props = new Properties();
     props.put("bootstrap.servers", "localhost:9092");
     props.put("group.id", "denied");
+    props.put("group.protocol", protocol);
     final var builder = KPipeConsumer.builder()
       .withProperties(props)
       .withTopic(TOPIC)
-      .withPipeline(TestPipelines.identity())
-      .withConsumer(() -> mock);
+      .withPipeline(
+        TestPipelines.sideEffect(value -> {
+          if (mode == ProcessingMode.SEQUENTIAL) Thread.currentThread().interrupt();
+          return value;
+        })
+      )
+      .withProcessingMode(mode)
+      .withConsumer(() -> kafka);
     builder.pollFailureClock = clock::get;
     return builder.build();
   }

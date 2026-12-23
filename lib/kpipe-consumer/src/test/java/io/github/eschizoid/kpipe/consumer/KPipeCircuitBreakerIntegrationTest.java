@@ -76,9 +76,8 @@ class KPipeCircuitBreakerIntegrationTest {
     assertTrue(mc.paused().contains(PARTITION), "breaker should have tripped and paused the consumer");
     assertEquals(1L, consumer.metrics().circuitBreaker().trips(), "exactly one trip should have been recorded");
 
-    // The health snapshot must tell the truth during the incident: the consumer thread is
-    // alive (running) but the breaker is OPEN, so healthy() is false. isRunning() alone reads
-    // true here - the exact false-positive a liveness probe must not serve.
+    // The consumer thread is alive, so running() stays true and a liveness probe does not restart
+    // it, while healthy() is false because the breaker is OPEN.
     final var snapshot = consumer.health();
     assertTrue(snapshot.running(), "consumer thread is alive while the breaker is open");
     assertTrue(snapshot.paused(), "breaker pause must be visible in the snapshot");
