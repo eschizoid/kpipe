@@ -94,9 +94,8 @@ class DeniedTopicIntegrationTest {
   }
 
   /// On the consumer protocol a denied group ends a client that had joined. When the topic is
-  // denied
-  /// first, the client may never report that, so the consumer has to notice by itself. It must not
-  /// go on looking healthy while it reads nothing.
+  /// denied first, the client may never report the group, so the consumer has to notice by itself.
+  /// It must not go on looking healthy while it reads nothing.
   @Test
   void aConsumerWhoseGroupIsDeniedAfterItsTopicStops() throws Exception {
     final var name = "denied-group";

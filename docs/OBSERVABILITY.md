@@ -235,7 +235,7 @@ try (final var handle = KPipe.json("orders", props).toConsole().start();
 
 Each `GET` reads one snapshot and answers `200` when it is healthy, `503` otherwise. A consumer is healthy while it
 runs, its circuit breaker is not open and its Kafka polls have not been failing for 30 seconds or more. After the cause
-is fixed, it is healthy again once polls have succeeded for 20 seconds, or 40 if a topic was denied:
+is fixed, it turns healthy again within about a minute:
 
 ```json
 {
