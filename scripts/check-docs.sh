@@ -143,7 +143,7 @@ check("metric label", re.findall(r"[{,](\w+)=\"", runbook), labels.__contains__)
 
 # Text in backticks with a space and no code in it is a log line. Quote only its fixed part.
 check("log text", re.findall(r"`([A-Z][^`<>()=]* [^`<>()=]*)`", runbook), literals.__contains__)
-check("exception", re.findall(r"`(\w+(?:Exception|Error))`", runbook), lambda n: re.search(rf"\b{n}\b", everything))
+check("class", re.findall(r"`([A-Z]\w*[a-z]\w*[A-Z]\w*)`", runbook), lambda n: re.search(rf"\b{n}\b", everything))
 check("header", re.findall(r"`(x-dlq-[a-z-]+)`", runbook), lambda n: f'"{n}"' in code)
 check("setting", re.findall(r"`(with[A-Z]\w+)", runbook), lambda n: f" {n}(" in code)
 
