@@ -130,9 +130,23 @@ class GuardedTracerTest {
 
     assertThrows(OutOfMemoryError.class, span::close);
     final Tracer fatalOnStart = (_, _) -> {
+      throw new InternalError("fatal");
+    };
+    assertThrows(InternalError.class, () -> Tracer.guarded(fatalOnStart).startConsumerSpan(RECORD, null));
+  }
+
+  /// A stack overflow says the call recursed too deep, not that the JVM is failing.
+  @Test
+  void aStackOverflowIsSwallowedLikeAnyOtherFailure() {
+    final Tracer overflowsOnStart = (_, _) -> {
       throw new StackOverflowError();
     };
-    assertThrows(StackOverflowError.class, () -> Tracer.guarded(fatalOnStart).startConsumerSpan(RECORD, null));
+    assertSame(Tracer.SpanScope.noop(), Tracer.guarded(overflowsOnStart).startConsumerSpan(RECORD, null));
+    final var span = Tracer.guarded((_, _) -> throwing(new ArrayList<>(), new StackOverflowError())).startConsumerSpan(
+      RECORD,
+      null
+    );
+    assertDoesNotThrow(() -> span.recordException(new RuntimeException()));
   }
 
   @Test

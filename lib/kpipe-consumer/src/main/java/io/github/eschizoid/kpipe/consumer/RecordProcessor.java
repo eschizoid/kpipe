@@ -255,7 +255,9 @@ final class RecordProcessor {
   /// flag and aborts without retrying and without invoking the error path — teardown recovery is
   /// re-fetch on restart. Once attempts are exhausted, or at once for a [NonRetryableException]
   /// anywhere in the failure's cause chain, the failure goes terminal through
-  /// [#handleProcessingError] with `retryCount` equal to the retries actually performed.
+  /// [#handleProcessingError] with `retryCount` equal to the retries actually performed. An
+  /// `Error` goes terminal at once as an [UncaughtErrorException], unless it is one of the JVM's
+  /// own failures, which escapes.
   private Outcome runWithRetries(
     final ConsumerRecord<byte[], byte[]> record,
     final Tracer.SpanScope span,
@@ -293,6 +295,11 @@ final class RecordProcessor {
           handleProcessingError(record, e, attempt, span);
           return Outcome.PENDING;
         }
+      } catch (final Error e) {
+        final var failure = UncaughtErrorException.routing(e);
+        attemptFailed(record, failure, attempt, span);
+        handleProcessingError(record, failure, attempt, span);
+        return Outcome.PENDING;
       }
     }
     return Outcome.PENDING;
@@ -379,23 +386,25 @@ final class RecordProcessor {
     return new RuntimeException(cause);
   }
 
-  /// Marks `record` with the offset manager. A manager that throws is logged and changes nothing
-  /// else: the record is not retried or failed again, and its offset stays pending, so the commit
-  /// point holds there until the next restart or rebalance.
+  /// Marks `record` with the offset manager. A manager that throws, an `Error` included, is logged
+  /// and changes nothing else: the record is not retried or failed again, and its offset stays
+  /// pending, so the commit point holds there until the next restart or rebalance. Only the JVM's
+  /// own failures pass through.
   private void markOffsetProcessed(final ConsumerRecord<byte[], byte[]> record) {
     if (offsetManager == null) return;
     try {
       offsetManager.markOffsetProcessed(record);
-    } catch (final Exception e) {
-      // Exception, not RuntimeException: a manager can throw a checked exception it does not
-      // declare, and letting it escape would fail a record that was already processed.
+    } catch (final Throwable e) {
+      // Letting anything else escape would fail a record that was already processed. A manager
+      // can also throw a checked exception it does not declare.
+      if (UncaughtErrorException.isJvmFailure(e)) throw e;
       LOGGER.log(Level.ERROR, "OffsetManager.markOffsetProcessed threw at offset " + record.offset(), e);
     }
   }
 
   /// Reports one failed attempt to the attempt observer, with no record bound, as the error
-  /// handler runs. An observer that throws, an `AssertionError` included, is logged and cannot
-  /// change what happens to the record; only the JVM's own fatal errors pass through.
+  /// handler runs. An observer that throws, an `Error` included, is logged and cannot change what
+  /// happens to the record; only the JVM's own failures pass through.
   private void attemptFailed(
     final ConsumerRecord<byte[], byte[]> record,
     final Exception cause,
@@ -410,9 +419,8 @@ final class RecordProcessor {
         observer.accept(new KPipeConsumer.ProcessingError(record, cause, retryCount));
         return null;
       });
-    } catch (final VirtualMachineError fatal) {
-      throw fatal;
     } catch (final Throwable ex) {
+      if (UncaughtErrorException.isJvmFailure(ex)) throw ex;
       LOGGER.log(Level.WARNING, () -> "Attempt observer threw at offset " + record.offset(), ex);
     }
   }
@@ -456,7 +464,10 @@ final class RecordProcessor {
         errorHandler.accept(new KPipeConsumer.ProcessingError(record, cause, retries));
         return null;
       });
-    } catch (final Exception ex) {
+    } catch (final Throwable ex) {
+      // The record is already parked, so a handler that throws, an Error included, changes
+      // nothing else; only the JVM's own failures pass through.
+      if (UncaughtErrorException.isJvmFailure(ex)) throw ex;
       LOGGER.log(
         Level.ERROR,
         "Error handler threw while handling failure at offset {0}: {1}",
@@ -522,7 +533,8 @@ final class RecordProcessor {
     topic.failed.increment();
     try {
       errorHandler.accept(new KPipeConsumer.ProcessingError(record, e, 0));
-    } catch (final Exception ex) {
+    } catch (final Throwable ex) {
+      if (UncaughtErrorException.isJvmFailure(ex)) throw ex;
       LOGGER.log(
         Level.ERROR,
         () -> "Error handler threw while handling rejected task at offset " + record.offset(),

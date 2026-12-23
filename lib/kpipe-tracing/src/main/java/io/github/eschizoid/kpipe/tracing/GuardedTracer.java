@@ -37,9 +37,9 @@ final class GuardedTracer implements Tracer {
   private static <T> T guard(final String method, final Call<T> call) {
     try {
       return call.run();
-    } catch (final VirtualMachineError fatal) {
-      throw fatal;
     } catch (final Throwable failure) {
+      // A StackOverflowError says this call recursed too deep, not that the JVM is failing.
+      if (failure instanceof VirtualMachineError fatal && !(fatal instanceof StackOverflowError)) throw fatal;
       LOGGER.log(Level.WARNING, "Tracer call " + method + " threw; the record's trace loses it", failure);
       return null;
     }

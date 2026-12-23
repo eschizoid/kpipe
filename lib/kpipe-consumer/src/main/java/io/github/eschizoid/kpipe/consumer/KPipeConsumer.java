@@ -135,7 +135,8 @@ public class KPipeConsumer implements AutoCloseable {
   /// the exception that was thrown, and the number of retry attempts made.
   ///
   /// @param record the Kafka record that failed processing
-  /// @param exception the exception that occurred during processing
+  /// @param exception the exception that occurred during processing; an [UncaughtErrorException]
+  ///     when processing threw an `Error`
   /// @param retryCount the number of retry attempts made
   public record ProcessingError(ConsumerRecord<byte[], byte[]> record, Exception exception, int retryCount) {}
 
@@ -676,14 +677,15 @@ public class KPipeConsumer implements AutoCloseable {
     };
   }
 
-  /// Tracks `record` with the offset manager. A manager that throws is logged and the record is
-  /// still processed; its offset is then not tracked, so a custom manager's commit point decides
-  /// what happens to it.
+  /// Tracks `record` with the offset manager. A manager that throws, an `Error` included, is
+  /// logged and the record is still processed; its offset is then not tracked, so a custom
+  /// manager's commit point decides what happens to it. Only the JVM's own failures pass through.
   private void trackOffset(final ConsumerRecord<byte[], byte[]> record) {
     try {
       offsetManager.trackOffset(record);
-    } catch (final Exception e) {
-      // Exception, not RuntimeException: an undeclared checked exception would end the poll loop.
+    } catch (final Throwable e) {
+      // Anything escaping here, an undeclared checked exception included, would end the poll loop.
+      if (UncaughtErrorException.isJvmFailure(e)) throw e;
       LOGGER.log(Level.ERROR, "OffsetManager.trackOffset threw at offset " + record.offset(), e);
     }
   }

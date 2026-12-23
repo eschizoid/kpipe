@@ -130,14 +130,14 @@ class BatchFlushLockHoldTest {
   }
 
   /// The in-flight gauge must come down exactly once per flushed batch, including when no dispatch
-  /// ever runs for it. The records leave the buffer before the sink is called, so an `Error` out of
-  /// the sink — the one throwable `flush` does not catch — would otherwise strand their count in
-  /// the gauge forever, and the gauge feeds the consumer's backpressure watermark.
+  /// ever runs for it. The records leave the buffer before the sink is called, so one of the JVM's
+  /// own failures out of the sink, which `flush` does not catch, would otherwise strand their
+  /// count in the gauge forever, and the gauge feeds the consumer's backpressure watermark.
   @Test
-  void anErrorFromTheSinkStillClearsTheInFlightGauge() throws Exception {
+  void aJvmFailureFromTheSinkStillClearsTheInFlightGauge() throws Exception {
     final var scheduler = Executors.newSingleThreadScheduledExecutor();
     final BatchSink<byte[]> erroringSink = BatchSink.ofVoid(batch -> {
-      throw new StackOverflowError("an Error, which flush() deliberately does not catch");
+      throw new OutOfMemoryError("a JVM failure, which flush() does not catch");
     });
     final var callbacks = new BatchPipelineWrapper.BatchCallbacks() {
       @Override
@@ -162,7 +162,7 @@ class BatchFlushLockHoldTest {
 
     try {
       wrapper.start();
-      assertThrows(StackOverflowError.class, () -> {
+      assertThrows(OutOfMemoryError.class, () -> {
         for (int i = 0; i < BATCH; i++) wrapper.enqueueAsConsumed(record(i), new byte[] { (byte) i });
       });
       assertEquals(0L, wrapper.bufferedCount(), "the flushed batch must leave the gauge at zero, not stranded");
