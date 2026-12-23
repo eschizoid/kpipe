@@ -8,6 +8,8 @@
 #  3. The README's thirty-second example has not drifted from the compiled class it claims to be
 #     (every code line of the README block must appear in ReadmeQuickstart.java).
 #  4. No `///` doc comment has a line split onto a plain `//` line.
+#  5. docs/RUNBOOK.md names only things that exist: each metric is an instrument listed in
+#     docs/OBSERVABILITY.md, each log line and class is in the sources, and each anchor is a heading.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 fail=0
@@ -102,6 +104,44 @@ versions=$(grep -ohE 'kpipe-bom:[0-9]+\.[0-9]+\.[0-9]+' README.md docs/MODULES.m
 if [ "$(echo "$versions" | sort -u | wc -l | tr -d ' ')" -ne 1 ] || [ "$(echo "$versions" | wc -l | tr -d ' ')" -ne 3 ]; then
   echo "BOM VERSION MISMATCH (README.md and docs/MODULES.md must name one version, three times):"
   echo "$versions"
+  fail=1
+fi
+
+# --- 5. the runbook names only things that exist ---------------------------------------------
+if ! python3 - <<'PY'
+import pathlib, re, sys
+
+runbook = pathlib.Path("docs/RUNBOOK.md").read_text()
+sources = "\n".join(p.read_text() for p in pathlib.Path("lib").glob("*/src/main/java/**/*.java"))
+joined = re.sub(r'"\s*\+\s*"', "", sources)
+instruments = set(re.findall(r"^\| `(kpipe\.[a-z_.]+)`", pathlib.Path("docs/OBSERVABILITY.md").read_text(), re.M))
+prometheus = {name.replace(".", "_") for name in instruments}
+problems = []
+
+for name in sorted(set(re.findall(r"`(kpipe\.[a-z_]+\.[a-z_.]+)`", runbook))):
+    if name not in instruments:
+        problems.append(f"no such instrument: {name}")
+for name in sorted(set(re.findall(r"\bkpipe_consumer_[a-z_]+", runbook))):
+    if re.sub(r"(_seconds)?(_total|_bucket)?$", "", name) not in prometheus:
+        problems.append(f"no such Prometheus metric: {name}")
+
+# Text in backticks that contains a space and no code is a log line.
+for text in sorted(set(re.findall(r"`([A-Z][^`<>()=]* [^`<>()=]*)`", runbook))):
+    if text not in joined:
+        problems.append(f"no such log line: {text}")
+for name in sorted(set(re.findall(r"`with[A-Z]\w+", runbook))):
+    if name[1:] + "(" not in sources:
+        problems.append(f"no such setting: {name[1:]}")
+
+slug = lambda heading: re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+anchors = {slug(h) for h in re.findall(r"^#+ (.*)$", runbook, re.M)}
+for anchor in sorted(set(re.findall(r"\]\(#([^)]+)\)", runbook)) - anchors):
+    problems.append(f"no such heading: #{anchor}")
+
+print("\n".join(f"RUNBOOK: {p}" for p in problems), end="\n" if problems else "")
+sys.exit(1 if problems else 0)
+PY
+then
   fail=1
 fi
 
