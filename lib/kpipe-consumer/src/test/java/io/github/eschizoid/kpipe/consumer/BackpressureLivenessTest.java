@@ -170,8 +170,9 @@ class BackpressureLivenessTest {
   }
 
   /// While one topic's flush is stuck in its sink, the records it took still count in flight and no
-  /// other flush can release them. The other topic keeps filling its batches meanwhile, instead of
-  /// sending its sink each record as it finishes.
+  /// other flush can release them. They are above the low watermark on their own, so no flush can
+  /// end the pause, and the other topic fills its batches instead of sending its sink each record
+  /// as it finishes.
   @ParameterizedTest
   @EnumSource(value = ProcessingMode.class, names = { "PARALLEL", "KEY_ORDERED" })
   void aFlushInProgressDoesNotBreakUpAnotherTopicsBatches(final ProcessingMode mode) throws Exception {
@@ -206,7 +207,7 @@ class BackpressureLivenessTest {
           new BatchPolicy(50, Duration.ofHours(1))
         )
         .withProcessingMode(mode)
-        .withBackpressure(stuckRecords + otherRecords, 110)
+        .withBackpressure(stuckRecords + otherRecords, stuckRecords - 10)
         .withPollTimeout(Duration.ofMillis(5))
         .withConsumer(() -> mock)
         .build()
@@ -219,15 +220,18 @@ class BackpressureLivenessTest {
           "the other topic delivered while the first one's sink is stuck"
         );
 
-        assertTrue(batches.size() <= 5, () -> "batches of " + batches);
+        assertEquals(List.of(50, 50), batches);
+        assertEquals(1L, consumer.metrics().backpressure().pauses());
       } finally {
         release.countDown();
       }
     }
   }
 
+  /// Keys name their topic, because KEY_ORDERED queues records with equal keys together across
+  /// topics.
   private static ConsumerRecord<byte[], byte[]> numbered(final String topic, final int i) {
-    return new ConsumerRecord<>(topic, 0, i, ("k" + i).getBytes(UTF_8), Integer.toString(i).getBytes(UTF_8));
+    return new ConsumerRecord<>(topic, 0, i, (topic + i).getBytes(UTF_8), Integer.toString(i).getBytes(UTF_8));
   }
 
   private static void await(final CountDownLatch latch) {
