@@ -55,8 +55,8 @@ class ResumeFlushBeforePollTest {
     properties.put("value.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
   }
 
-  /// Backpressure release: the records in flight finish, the tick resumes the consumer, and the poll
-  /// in that same iteration must already see un-paused partitions.
+  /// Backpressure release: the records in flight finish, the tick resumes the consumer, and the
+  /// poll in that same iteration must already see un-paused partitions.
   @Test
   void backpressureReleaseResumesKafkaBeforeTheNextPoll() throws InterruptedException {
     final var consumerRef = new AtomicReference<KPipeConsumer>();
