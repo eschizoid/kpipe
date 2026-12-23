@@ -169,6 +169,67 @@ class BackpressureLivenessTest {
     }
   }
 
+  /// While one topic's flush is stuck in its sink, the records it took still count in flight and no
+  /// other flush can release them. The other topic keeps filling its batches meanwhile, instead of
+  /// sending its sink each record as it finishes.
+  @ParameterizedTest
+  @EnumSource(value = ProcessingMode.class, names = { "PARALLEL", "KEY_ORDERED" })
+  void aFlushInProgressDoesNotBreakUpAnotherTopicsBatches(final ProcessingMode mode) throws Exception {
+    final var stuckRecords = 60;
+    final var otherRecords = 100;
+    final var release = new CountDownLatch(1);
+    final var batches = new CopyOnWriteArrayList<Integer>();
+    final var mock = unsubscribed();
+    final var stuck = new TopicPartition("stuck", 0);
+    final var other = new TopicPartition("other", 0);
+    mock.assign(List.of(stuck, other));
+    mock.updateBeginningOffsets(Map.of(stuck, 0L, other, 0L));
+    for (int i = 0; i < stuckRecords; i++) mock.addRecord(numbered("stuck", i));
+    for (int i = 0; i < otherRecords; i++) mock.addRecord(numbered("other", i));
+    try (
+      final var consumer = KPipeConsumer.builder()
+        .withProperties(props())
+        .withBatchPipeline(
+          "stuck",
+          TestPipelines.identity(),
+          BatchSink.ofVoid(_ -> await(release)),
+          new BatchPolicy(stuckRecords, Duration.ofHours(1))
+        )
+        .withBatchPipeline(
+          "other",
+          TestPipelines.sideEffect(value -> {
+            // One record finishes at a time, so a flush per finished record would show.
+            LockSupport.parkNanos(Duration.ofMillis(200 + 5L * Integer.parseInt(new String(value, UTF_8))).toNanos());
+            return value;
+          }),
+          BatchSink.ofVoid(batch -> batches.add(batch.size())),
+          new BatchPolicy(50, Duration.ofHours(1))
+        )
+        .withProcessingMode(mode)
+        .withBackpressure(stuckRecords + otherRecords, 110)
+        .withPollTimeout(Duration.ofMillis(5))
+        .withConsumer(() -> mock)
+        .build()
+    ) {
+      try {
+        consumer.start();
+        TestAwaits.pollUntil(
+          () -> consumer.metrics().records("other").processed() == otherRecords,
+          Duration.ofSeconds(30),
+          "the other topic delivered while the first one's sink is stuck"
+        );
+
+        assertTrue(batches.size() <= 5, () -> "batches of " + batches);
+      } finally {
+        release.countDown();
+      }
+    }
+  }
+
+  private static ConsumerRecord<byte[], byte[]> numbered(final String topic, final int i) {
+    return new ConsumerRecord<>(topic, 0, i, ("k" + i).getBytes(UTF_8), Integer.toString(i).getBytes(UTF_8));
+  }
+
   private static void await(final CountDownLatch latch) {
     try {
       latch.await();
@@ -177,14 +238,18 @@ class BackpressureLivenessTest {
     }
   }
 
-  private static MockConsumer<byte[], byte[]> seeded(final int count, final int maxPollRecords) {
-    final var mock = new MockConsumer<byte[], byte[]>("earliest") {
+  private static MockConsumer<byte[], byte[]> unsubscribed() {
+    return new MockConsumer<>("earliest") {
       @Override
       public synchronized void subscribe(final Collection<String> topics) {}
 
       @Override
       public synchronized void subscribe(final Collection<String> topics, final ConsumerRebalanceListener cb) {}
     };
+  }
+
+  private static MockConsumer<byte[], byte[]> seeded(final int count, final int maxPollRecords) {
+    final var mock = unsubscribed();
     final var partition = new TopicPartition(TOPIC, 0);
     mock.assign(List.of(partition));
     mock.updateBeginningOffsets(Map.of(partition, 0L));

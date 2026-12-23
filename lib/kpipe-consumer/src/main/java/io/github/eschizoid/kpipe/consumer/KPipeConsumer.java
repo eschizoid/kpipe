@@ -1205,14 +1205,21 @@ public class KPipeConsumer implements AutoCloseable {
     if (batchesHoldBackpressure()) batchWrappers.values().forEach(BatchPipelineWrapper::requestFlush);
   }
 
-  /// Whether flushing the batch buffers now would end a backpressure pause: the records still
-  /// being processed are at or below the low watermark, so only the buffered ones keep the count
-  /// above it. Waiting for every record to finish instead would let one slow record hold the pause.
-  /// False while a requested flush runs, so the consumer thread waits for it rather than spinning.
+  /// Whether flushing the batch buffers now would end a backpressure pause: the records such a
+  /// flush cannot release, those being processed and those another flush has already taken, are at
+  /// or below the low watermark. Waiting for every record to finish instead would let one slow
+  /// record hold the pause, and flushing earlier would send the sink small batches without ending
+  /// it. False while every buffer is empty or has a requested flush running, so the consumer thread
+  /// waits rather than spinning.
   private boolean batchesHoldBackpressure() {
-    if (batchWrappers.isEmpty() || !healthController.backpressureWouldEndAt(dispatcher.drainableCount())) return false;
-    for (final var wrapper : batchWrappers.values()) if (wrapper.flushable()) return true;
-    return false;
+    if (batchWrappers.isEmpty() || !healthController.heldByBackpressure()) return false;
+    var heldElsewhere = dispatcher.drainableCount();
+    var flushable = false;
+    for (final var wrapper : batchWrappers.values()) {
+      heldElsewhere += wrapper.bufferedCount() - wrapper.waiting();
+      flushable |= wrapper.flushable();
+    }
+    return flushable && healthController.backpressureWouldEndAt(heldElsewhere);
   }
 
   /// Whether the poll loop can do something about a backpressure hold: release it, or flush the

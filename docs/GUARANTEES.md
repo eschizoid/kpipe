@@ -133,9 +133,11 @@ batch flush. At the high watermark (default 10,000) it pauses all assigned parti
 partitions fetch nothing, but the poll keeps the consumer's group membership alive (no `max.poll.interval.ms` eviction).
 
 The count is the same in every processing mode, and only the consumer's own work brings it down, so a pause ends as that
-work finishes. It lasts as long as more records than the low watermark are stuck in your own code, so give sinks and
-operators timeouts. `SEQUENTIAL` finishes each poll's records before it polls again, so without a batch sink it never
-reaches the watermark; it falls behind in the topic instead, which shows up as lag. Lag never pauses a consumer.
+work finishes. Work that never finishes can hold it: more records than the low watermark stuck in your operators or
+sinks, or one batch sink that hangs, because flushes that are not triggered by size share one thread across topics.
+KPipe does not time out your code, so give the calls it makes timeouts. `SEQUENTIAL` finishes each poll's records before
+it polls again, so without a batch sink it never reaches the watermark; it falls behind in the topic instead, which
+shows up as lag. Lag never pauses a consumer.
 
 When the records still being processed are at or below the low watermark and buffered ones keep the count above it,
 KPipe flushes the buffers, because a paused consumer cannot fetch the records that would fill the batch. A `BatchPolicy`

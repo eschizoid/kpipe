@@ -182,6 +182,12 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
     return bufferedCount.get();
   }
 
+  /// The records in the buffer, which a flush started now would take. [#bufferedCount] also counts
+  /// those a running flush has taken.
+  int waiting() {
+    return waiting;
+  }
+
   /// Whether [#requestFlush] would start a flush: records are waiting in the buffer, and no
   /// requested flush is queued or running.
   boolean flushable() {
