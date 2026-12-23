@@ -248,9 +248,8 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
       dispatch = flush(snapshot, values, contexts);
     } catch (final Throwable t) {
       // `flush` catches everything the sink can raise except the JVM's own failures, so reaching
-      // here means one of those. The records have already left the buffer, so the gauge has to come
-      // down even though no dispatch
-      // will run for them.
+      // here means one of those. The records have already left the buffer, so the gauge has to
+      // come down even though no dispatch will run for them.
       bufferedCount.addAndGet(-size);
       throw t;
     }

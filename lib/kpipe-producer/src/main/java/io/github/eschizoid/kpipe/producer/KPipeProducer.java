@@ -167,7 +167,10 @@ public class KPipeProducer<K, V> implements AutoCloseable {
       send(producerRecord);
       LOGGER.log(Level.DEBUG, "Sent record to DLQ topic {0}", dlqTopic);
       return true;
-    } catch (final Exception ex) {
+    } catch (final Throwable ex) {
+      // An Error from the send, such as a class missing from the client, is a failed send like any
+      // other; only the JVM's own failures pass through.
+      if (ex instanceof VirtualMachineError fatal && !(fatal instanceof StackOverflowError)) throw fatal;
       LOGGER.log(Level.ERROR, () -> "Failed to send record to DLQ topic " + dlqTopic, ex);
       return false;
     }

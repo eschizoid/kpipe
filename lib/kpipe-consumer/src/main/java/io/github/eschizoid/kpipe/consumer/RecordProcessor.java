@@ -386,23 +386,25 @@ final class RecordProcessor {
     return new RuntimeException(cause);
   }
 
-  /// Marks `record` with the offset manager. A manager that throws is logged and changes nothing
-  /// else: the record is not retried or failed again, and its offset stays pending, so the commit
-  /// point holds there until the next restart or rebalance.
+  /// Marks `record` with the offset manager. A manager that throws, an `Error` included, is logged
+  /// and changes nothing else: the record is not retried or failed again, and its offset stays
+  /// pending, so the commit point holds there until the next restart or rebalance. Only the JVM's
+  /// own failures pass through.
   private void markOffsetProcessed(final ConsumerRecord<byte[], byte[]> record) {
     if (offsetManager == null) return;
     try {
       offsetManager.markOffsetProcessed(record);
-    } catch (final Exception e) {
-      // Exception, not RuntimeException: a manager can throw a checked exception it does not
-      // declare, and letting it escape would fail a record that was already processed.
+    } catch (final Throwable e) {
+      // Letting anything else escape would fail a record that was already processed. A manager
+      // can also throw a checked exception it does not declare.
+      if (UncaughtErrorException.isJvmFailure(e)) throw e;
       LOGGER.log(Level.ERROR, "OffsetManager.markOffsetProcessed threw at offset " + record.offset(), e);
     }
   }
 
   /// Reports one failed attempt to the attempt observer, with no record bound, as the error
-  /// handler runs. An observer that throws, an `AssertionError` included, is logged and cannot
-  /// change what happens to the record; only the JVM's own fatal errors pass through.
+  /// handler runs. An observer that throws, an `Error` included, is logged and cannot change what
+  /// happens to the record; only the JVM's own failures pass through.
   private void attemptFailed(
     final ConsumerRecord<byte[], byte[]> record,
     final Exception cause,
@@ -417,9 +419,8 @@ final class RecordProcessor {
         observer.accept(new KPipeConsumer.ProcessingError(record, cause, retryCount));
         return null;
       });
-    } catch (final VirtualMachineError fatal) {
-      throw fatal;
     } catch (final Throwable ex) {
+      if (UncaughtErrorException.isJvmFailure(ex)) throw ex;
       LOGGER.log(Level.WARNING, () -> "Attempt observer threw at offset " + record.offset(), ex);
     }
   }

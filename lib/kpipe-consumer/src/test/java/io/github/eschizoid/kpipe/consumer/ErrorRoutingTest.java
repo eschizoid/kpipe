@@ -15,11 +15,16 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.MockConsumer;
+import org.apache.kafka.clients.producer.MockProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -32,7 +37,7 @@ class ErrorRoutingTest {
   private static final String TOPIC = "errors";
   private static final int RECORDS = 6;
 
-  private static final class MarkingOffsetManager implements OffsetManager {
+  private static class MarkingOffsetManager implements OffsetManager {
 
     final Set<Long> marked = ConcurrentHashMap.newKeySet();
 
@@ -55,6 +60,7 @@ class ErrorRoutingTest {
   @EnumSource(ProcessingMode.class)
   void anErrorFromAnOperatorFailsTheRecordOnceAndItsOffsetAdvances(final ProcessingMode mode) throws Exception {
     final var attempts = new AtomicInteger();
+    final var handlerCalls = new AtomicInteger();
     final var handled = new ConcurrentHashMap<Long, KPipeConsumer.ProcessingError>();
     final var offsets = new MarkingOffsetManager();
     try (
@@ -69,7 +75,10 @@ class ErrorRoutingTest {
           })
         )
         .withRetry(2, Duration.ofMillis(1))
-        .withErrorHandler(error -> handled.put(error.record().offset(), error))
+        .withErrorHandler(error -> {
+          handlerCalls.incrementAndGet();
+          handled.put(error.record().offset(), error);
+        })
         .withOffsetManager(offsets)
         .withConsumer(() -> seeded(RECORDS))
         .withPollTimeout(Duration.ofMillis(5))
@@ -79,6 +88,7 @@ class ErrorRoutingTest {
       TestAwaits.pollUntil(() -> offsets.marked.size() == RECORDS, Duration.ofSeconds(10), "every offset marked");
 
       assertEquals(RECORDS, handled.size(), "each record reaches the error handler");
+      assertEquals(RECORDS, handlerCalls.get(), "once");
       assertEquals(RECORDS, attempts.get(), "an Error is not retried");
       handled
         .values()
@@ -117,8 +127,11 @@ class ErrorRoutingTest {
     }
   }
 
+  /// The handler throws too, so this also covers a failure callback that throws an `Error` while
+  /// the whole batch is being failed.
   @Test
   void anErrorFromABatchSinkFailsEveryRecordInTheBatch() throws Exception {
+    final var handlerCalls = new AtomicInteger();
     final var handled = new ConcurrentHashMap<Long, KPipeConsumer.ProcessingError>();
     final var offsets = new MarkingOffsetManager();
     try (
@@ -132,7 +145,11 @@ class ErrorRoutingTest {
           }),
           BatchPolicy.ofSize(RECORDS)
         )
-        .withErrorHandler(error -> handled.put(error.record().offset(), error))
+        .withErrorHandler(error -> {
+          handlerCalls.incrementAndGet();
+          handled.put(error.record().offset(), error);
+          throw new AssertionError("handler bug");
+        })
         .withOffsetManager(offsets)
         .withConsumer(() -> seeded(RECORDS))
         .withPollTimeout(Duration.ofMillis(5))
@@ -142,6 +159,7 @@ class ErrorRoutingTest {
       TestAwaits.pollUntil(() -> offsets.marked.size() == RECORDS, Duration.ofSeconds(10), "every offset marked");
 
       assertEquals(RECORDS, handled.size(), "each record in the batch reaches the error handler");
+      assertEquals(RECORDS, handlerCalls.get(), "once");
       handled
         .values()
         .forEach(error ->
@@ -153,8 +171,8 @@ class ErrorRoutingTest {
     }
   }
 
-  /// The record is already parked when its error handler runs, so a handler that throws an
-  /// `Error` cannot strand the other records in a failed batch.
+  /// A batch sink that reports every record failed hands each one to the error handler in turn; a
+  /// handler that throws an `Error` for one cannot strand the rest.
   @Test
   void anErrorFromTheErrorHandlerDoesNotStrandTheRestOfTheBatch() throws Exception {
     final var handlerCalls = new AtomicInteger();
@@ -183,6 +201,206 @@ class ErrorRoutingTest {
       TestAwaits.pollUntil(() -> offsets.marked.size() == RECORDS, Duration.ofSeconds(10), "every offset marked");
 
       assertEquals(RECORDS, handlerCalls.get());
+    }
+  }
+
+  /// The record is already parked when its error handler runs, so a handler that throws an
+  /// `Error` changes nothing else, and the consumer thread keeps running.
+  @Test
+  void anErrorFromTheErrorHandlerOnTheConsumerThreadChangesNothingElse() throws Exception {
+    final var handlerCalls = new AtomicInteger();
+    final var offsets = new MarkingOffsetManager();
+    try (
+      final var consumer = KPipeConsumer.builder()
+        .withProperties(props())
+        .withTopic(TOPIC)
+        .withProcessingMode(ProcessingMode.SEQUENTIAL)
+        .withPipeline(
+          TestPipelines.sideEffect(_ -> {
+            throw new IllegalStateException("down");
+          })
+        )
+        .withErrorHandler(_ -> {
+          handlerCalls.incrementAndGet();
+          throw new AssertionError("handler bug");
+        })
+        .withOffsetManager(offsets)
+        .withConsumer(() -> seeded(RECORDS))
+        .withPollTimeout(Duration.ofMillis(5))
+        .build()
+    ) {
+      consumer.start();
+      TestAwaits.pollUntil(() -> offsets.marked.size() == RECORDS, Duration.ofSeconds(10), "every offset marked");
+
+      assertEquals(RECORDS, handlerCalls.get());
+      assertTrue(consumer.isRunning());
+    }
+  }
+
+  /// An attempt observer that parses the payload can overflow where the deserializer did. Its
+  /// `Error` is logged and the record still reaches its terminal state.
+  @ParameterizedTest
+  @EnumSource(ProcessingMode.class)
+  void anErrorFromTheAttemptObserverDoesNotStallTheRecord(final ProcessingMode mode) throws Exception {
+    final var handlerCalls = new AtomicInteger();
+    final var offsets = new MarkingOffsetManager();
+    try (
+      final var consumer = KPipeConsumer.builder()
+        .withProperties(props())
+        .withTopic(TOPIC)
+        .withProcessingMode(mode)
+        .withPipeline(
+          TestPipelines.sideEffect(_ -> {
+            throw new IllegalStateException("down");
+          })
+        )
+        .onAttemptFailed(_ -> {
+          throw new StackOverflowError();
+        })
+        .withErrorHandler(_ -> handlerCalls.incrementAndGet())
+        .withOffsetManager(offsets)
+        .withConsumer(() -> seeded(RECORDS))
+        .withPollTimeout(Duration.ofMillis(5))
+        .build()
+    ) {
+      consumer.start();
+      TestAwaits.pollUntil(() -> offsets.marked.size() == RECORDS, Duration.ofSeconds(10), "every offset marked");
+
+      assertEquals(RECORDS, handlerCalls.get());
+      assertTrue(consumer.isRunning());
+    }
+  }
+
+  @Test
+  void anErrorFromTheAttemptObserverDoesNotStallABatch() throws Exception {
+    final var handlerCalls = new AtomicInteger();
+    final var offsets = new MarkingOffsetManager();
+    try (
+      final var consumer = KPipeConsumer.builder()
+        .withProperties(props())
+        .withBatchPipeline(
+          TOPIC,
+          TestPipelines.identity(),
+          BatchSink.ofVoid(_ -> {
+            throw new IllegalStateException("warehouse down");
+          }),
+          BatchPolicy.ofSize(RECORDS)
+        )
+        .onAttemptFailed(_ -> {
+          throw new StackOverflowError();
+        })
+        .withErrorHandler(_ -> handlerCalls.incrementAndGet())
+        .withOffsetManager(offsets)
+        .withConsumer(() -> seeded(RECORDS))
+        .withPollTimeout(Duration.ofMillis(5))
+        .build()
+    ) {
+      consumer.start();
+      TestAwaits.pollUntil(() -> offsets.marked.size() == RECORDS, Duration.ofSeconds(10), "every offset marked");
+
+      assertEquals(RECORDS, handlerCalls.get());
+    }
+  }
+
+  /// A record whose sink succeeded is processed, even when the offset manager then throws an
+  /// `Error`: it is not also failed or sent to the dead-letter topic.
+  @Test
+  void anErrorFromMarkingADeliveredRecordDoesNotFailIt() throws Exception {
+    final var producer = new MockProducer<>(true, null, new ByteArraySerializer(), new ByteArraySerializer());
+    final var offsets = new MarkingOffsetManager() {
+      @Override
+      public void markOffsetProcessed(final ConsumerRecord<byte[], byte[]> record) {
+        throw new AssertionError("manager bug");
+      }
+    };
+    try (
+      final var consumer = KPipeConsumer.builder()
+        .withProperties(props())
+        .withTopic(TOPIC)
+        .withProcessingMode(ProcessingMode.SEQUENTIAL)
+        .withPipeline(TestPipelines.identity())
+        .withDeadLetterTopic("errors-dlq")
+        .withKafkaProducer(producer)
+        .withOffsetManager(offsets)
+        .withConsumer(() -> seeded(RECORDS))
+        .withPollTimeout(Duration.ofMillis(5))
+        .build()
+    ) {
+      consumer.start();
+      TestAwaits.pollUntil(
+        () -> consumer.metrics().records().processed() == RECORDS,
+        Duration.ofSeconds(10),
+        "every record processed"
+      );
+
+      assertEquals(0L, consumer.metrics().records().failed());
+      assertTrue(producer.history().isEmpty(), "nothing goes to the dead-letter topic");
+      assertTrue(consumer.isRunning());
+    }
+  }
+
+  @Test
+  void anErrorFromTrackingAnOffsetDoesNotStopTheConsumer() throws Exception {
+    final var offsets = new MarkingOffsetManager() {
+      @Override
+      public void trackOffset(final ConsumerRecord<byte[], byte[]> record) {
+        throw new AssertionError("manager bug");
+      }
+    };
+    try (
+      final var consumer = KPipeConsumer.builder()
+        .withProperties(props())
+        .withTopic(TOPIC)
+        .withProcessingMode(ProcessingMode.SEQUENTIAL)
+        .withPipeline(TestPipelines.identity())
+        .withOffsetManager(offsets)
+        .withConsumer(() -> seeded(RECORDS))
+        .withPollTimeout(Duration.ofMillis(5))
+        .build()
+    ) {
+      consumer.start();
+      TestAwaits.pollUntil(() -> offsets.marked.size() == RECORDS, Duration.ofSeconds(10), "every offset marked");
+
+      assertTrue(consumer.isRunning());
+    }
+  }
+
+  /// A dead-letter send that throws an `Error` is a failed send: the record reaches the error
+  /// handler and its offset stays pending.
+  @Test
+  void anErrorFromTheDeadLetterSendIsAFailedSend() throws Exception {
+    final var handlerCalls = new AtomicInteger();
+    final var offsets = new MarkingOffsetManager();
+    final var producer = new MockProducer<>(true, null, new ByteArraySerializer(), new ByteArraySerializer()) {
+      @Override
+      public synchronized Future<RecordMetadata> send(final ProducerRecord<byte[], byte[]> record) {
+        throw new NoClassDefFoundError("org/example/Missing");
+      }
+    };
+    try (
+      final var consumer = KPipeConsumer.builder()
+        .withProperties(props())
+        .withTopic(TOPIC)
+        .withProcessingMode(ProcessingMode.SEQUENTIAL)
+        .withPipeline(
+          TestPipelines.sideEffect(_ -> {
+            throw new StackOverflowError();
+          })
+        )
+        .withDeadLetterTopic("errors-dlq")
+        .withKafkaProducer(producer)
+        .withErrorHandler(_ -> handlerCalls.incrementAndGet())
+        .withOffsetManager(offsets)
+        .withConsumer(() -> seeded(RECORDS))
+        .withPollTimeout(Duration.ofMillis(5))
+        .build()
+    ) {
+      consumer.start();
+      TestAwaits.pollUntil(() -> handlerCalls.get() == RECORDS, Duration.ofSeconds(10), "every record handled");
+
+      assertEquals(RECORDS, consumer.metrics().records().dlqFailed());
+      assertTrue(offsets.marked.isEmpty(), "a failed dead-letter send leaves the offset pending");
+      assertTrue(consumer.isRunning());
     }
   }
 

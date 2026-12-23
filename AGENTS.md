@@ -74,9 +74,10 @@ consumers. The pipeline keeps no metrics; the consumer counts every record in `M
 ## §8 Centralized error handling
 
 Outside `toMulti`, which is best effort by design, a failure fails the record: it is retried, then handed to the error
-handler and, when one is configured, the DLQ. There is no operator or sink wrapper that logs a failure and passes the
-record as delivered. Two hooks hear failures, both consumer-wide and both handed a `ProcessingError`: `withErrorHandler`
-once per record that fails for good, and `onAttemptFailed` once per failed attempt at every stage.
+handler and, when one is configured, the DLQ. An `Error` other than the JVM's own failures is not retried; it reaches
+the error handler as an `UncaughtErrorException`. There is no operator or sink wrapper that logs a failure and passes
+the record as delivered. Two hooks hear failures, both consumer-wide and both handed a `ProcessingError`:
+`withErrorHandler` once per record that fails for good, and `onAttemptFailed` once per failed attempt at every stage.
 
 ## §9 Modular architecture
 
