@@ -55,6 +55,8 @@ class PollFailureTest {
     /// static member on the classic protocol.
     final AtomicBoolean staticMember = new AtomicBoolean();
     final AtomicLong secondsSinceHeartbeat = new AtomicLong();
+    /// Deny the topic once more on the poll that follows the second subscription.
+    final AtomicBoolean denyAgain = new AtomicBoolean();
 
     FailingConsumer() {
       super("earliest");
@@ -62,7 +64,9 @@ class PollFailureTest {
 
     @Override
     public synchronized void subscribe(final Collection<String> topics, final ConsumerRebalanceListener listener) {
-      subscriptions.incrementAndGet();
+      if (subscriptions.incrementAndGet() == 2 && denyAgain.get()) {
+        failure.set(new TopicAuthorizationException(Set.of(TOPIC)));
+      }
       super.subscribe(topics, listener);
       if (!topicDenied.get() && !staticMember.get()) assign();
     }
@@ -138,20 +142,59 @@ class PollFailureTest {
     }
   }
 
-  /// The client can drop the error that ended it when another one came first, so polls go quiet.
-  /// It sends no heartbeat from then on.
+  /// The client can drop the error that ended it when another one came first, so its polls go
+  /// quiet. The missing heartbeat keeps the consumer unhealthy, but does not stop it, because a
+  /// live member can miss heartbeats too.
   @Test
-  void aQuietClientThatLeftItsGroupStopsTheConsumer() throws InterruptedException {
+  void aQuietClientIsHealthyOnlyOnceItSendsAHeartbeat() throws InterruptedException {
     kafka.failure.set(new TopicAuthorizationException(Set.of(TOPIC)));
     kafka.throwOnce.set(true);
-    kafka.secondsSinceHeartbeat.set(61);
     try (final var consumer = consumer("consumer", ProcessingMode.PARALLEL)) {
       consumer.start();
       TestAwaits.pollUntil(() -> consumer.metrics().pollFailures() == 1L, AWAIT, "the one failed poll");
+
+      // The last heartbeat stays as old as the failure, however long the polls have been quiet.
+      final var failedAt = clock.get();
+      for (int i = 0; i < 5; i++) {
+        kafka.secondsSinceHeartbeat.set(
+          Duration.ofNanos(clock.get() - failedAt).plus(PollFailures.QUIET_PERIOD).toSeconds()
+        );
+        pass(PollFailures.QUIET_PERIOD);
+        final var polls = kafka.polls.get();
+        TestAwaits.pollUntil(() -> kafka.polls.get() > polls + 2, AWAIT, "the poll loop checked");
+      }
+      assertTrue(consumer.health().pollsFailing(), "no proof that the member is alive");
       assertTrue(consumer.isRunning());
 
+      kafka.secondsSinceHeartbeat.set(3);
       pass(PollFailures.QUIET_PERIOD);
-      assertTrue(consumer.awaitShutdown(AWAIT), "the consumer stops");
+      TestAwaits.pollUntil(() -> consumer.health().healthy(), AWAIT, "healthy once the member sent a heartbeat");
+    }
+  }
+
+  /// An ACL that is denied again while the consumer gets its topic back starts the steps over.
+  @Test
+  void aTopicDeniedAgainDuringRecoveryIsSubscribedAnew() throws InterruptedException {
+    kafka.failure.set(new TopicAuthorizationException(Set.of(TOPIC)));
+    kafka.throwOnce.set(true);
+    kafka.topicDenied.set(true);
+    kafka.staticMember.set(true);
+    kafka.denyAgain.set(true);
+    try (final var consumer = consumer("classic", ProcessingMode.PARALLEL)) {
+      consumer.start();
+      TestAwaits.pollUntil(() -> consumer.metrics().pollFailures() == 1L, AWAIT, "the first denial");
+      kafka.topicDenied.set(false);
+
+      TestAwaits.pollUntil(
+        () -> {
+          pass(PollFailures.QUIET_PERIOD);
+          return consumer.metrics().pollFailures() == 2L && consumer.health().healthy();
+        },
+        AWAIT,
+        "denied again and then healthy"
+      );
+      assertEquals(3L, kafka.subscriptions.get(), "each denial leads to a new subscription");
+      TestAwaits.pollUntil(() -> consumer.metrics().records().processed() == 1L, AWAIT, "the record processed");
     }
   }
 

@@ -1,7 +1,7 @@
 package io.github.eschizoid.kpipe.consumer;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
@@ -94,10 +94,10 @@ class DeniedTopicIntegrationTest {
   }
 
   /// On the consumer protocol a denied group ends a client that had joined. When the topic is
-  /// denied first, the client may never report the group, so the consumer has to notice by itself.
-  /// It must not go on looking healthy while it reads nothing.
+  /// denied first, the client may never report the group. The consumer stops if it is told and
+  /// stays unhealthy if not; it must not look healthy while it reads nothing.
   @Test
-  void aConsumerWhoseGroupIsDeniedAfterItsTopicStops() throws Exception {
+  void aConsumerWhoseGroupIsDeniedAfterItsTopicIsNeverHealthyAgain() throws Exception {
     final var name = "denied-group";
     topicWithOneRecord(name);
     try (final var consumer = consumer(name, consumerProperties(name, "consumer"))) {
@@ -115,8 +115,44 @@ class DeniedTopicIntegrationTest {
       allow(topicDenied);
       allow(groupDenied);
 
-      assertTrue(consumer.awaitShutdown(Duration.ofMinutes(3)), "the consumer stops");
-      assertEquals(false, consumer.health().healthy());
+      assertStaysUnhealthy(consumer);
+    }
+  }
+
+  /// A member without a partition gets the error only once and then returns empty polls.
+  @Test
+  void anIdleMemberWhoseGroupIsDeniedIsNeverHealthyAgain() throws Exception {
+    final var name = "denied-idle-member";
+    topicWithOneRecord(name);
+    try (
+      final var one = consumer(name, consumerProperties(name, "consumer"));
+      final var two = consumer(name, consumerProperties(name, "consumer"))
+    ) {
+      one.start();
+      two.start();
+      TestAwaits.pollUntil(
+        () -> one.metrics().records().processed() + two.metrics().records().processed() >= 1L,
+        RECOVERY,
+        "a member has the partition"
+      );
+      Thread.sleep(Duration.ofSeconds(15));
+
+      deny(ResourceType.GROUP, name);
+      for (final var consumer : List.of(one, two)) assertStaysUnhealthy(consumer);
+    }
+  }
+
+  /// Waits until the consumer is unhealthy and then watches it for longer than a recovery takes.
+  private static void assertStaysUnhealthy(final KPipeConsumer consumer) throws InterruptedException {
+    TestAwaits.pollUntil(
+      () -> !consumer.health().healthy(),
+      PollFailures.UNHEALTHY_AFTER.multipliedBy(3),
+      "the consumer turns unhealthy"
+    );
+    final var end = System.nanoTime() + PollFailures.QUIET_PERIOD.multipliedBy(3).toNanos();
+    while (System.nanoTime() < end) {
+      assertFalse(consumer.health().healthy(), "it reads nothing, so it must not look healthy");
+      Thread.sleep(500);
     }
   }
 

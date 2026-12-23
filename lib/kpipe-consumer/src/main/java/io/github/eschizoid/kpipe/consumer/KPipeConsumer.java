@@ -129,10 +129,6 @@ public class KPipeConsumer implements AutoCloseable {
     REBALANCED,
   }
 
-  /// A member sends a heartbeat at least every 15 seconds, the longest interval a broker allows by
-  /// default, so one within this time is alive.
-  private static final Duration LIVE_MEMBER_WITHIN = Duration.ofSeconds(20);
-  private static final Duration DEAD_MEMBER_AFTER = Duration.ofSeconds(60);
   private static final Duration TOPIC_CHECK_TIMEOUT = Duration.ofSeconds(2);
   private static final Duration MAX_PARK = Duration.ofMillis(250);
 
@@ -1367,7 +1363,11 @@ public class KPipeConsumer implements AutoCloseable {
       transitionToClosing();
       return;
     }
-    if (failure instanceof TopicAuthorizationException denied) deniedTopics.addAll(denied.unauthorizedTopics());
+    if (failure instanceof TopicAuthorizationException denied) {
+      deniedTopics.addAll(denied.unauthorizedTopics());
+      // Denied again, so whatever was done to get the topics back starts over.
+      rejoin = Rejoin.NONE;
+    }
     final var retry = pollFailures.failed();
     LOGGER.log(
       retry.log() ? Level.WARNING : Level.DEBUG,
@@ -1398,26 +1398,12 @@ public class KPipeConsumer implements AutoCloseable {
 
   /// Decides whether a run of failed polls is over, once none has failed for a while. Quiet polls
   /// alone do not show it: a client can go quiet without a denied topic, or after it has left the
-  /// group for good. The run stays open until this finds neither.
+  /// group for good. The run stays open, and the consumer unhealthy, until there is proof that
+  /// neither is so.
   private void checkPollsRecovered() {
     pollFailures.extend();
     if (!deniedTopics.stream().allMatch(this::allowed)) return;
-    if (consumerGroupProtocol) {
-      final var sinceHeartbeat = secondsSinceHeartbeat();
-      if (sinceHeartbeat > DEAD_MEMBER_AFTER.toSeconds()) {
-        LOGGER.log(
-          Level.ERROR,
-          "This consumer sent its group no heartbeat for {0} s after failed polls, so its client has left the " +
-            "group for good; stopping",
-          sinceHeartbeat
-        );
-        transitionToClosing();
-        return;
-      }
-      if (sinceHeartbeat > LIVE_MEMBER_WITHIN.toSeconds()) return;
-    } else if (rejoiningForAllowedTopics()) {
-      return;
-    }
+    if (consumerGroupProtocol ? !heartbeatSentSinceFailure() : rejoiningForAllowedTopics()) return;
     deniedTopics.clear();
     rejoin = Rejoin.NONE;
     pollFailures.end();
@@ -1451,9 +1437,12 @@ public class KPipeConsumer implements AutoCloseable {
     return true;
   }
 
-  /// Seconds since the client last sent its group a heartbeat, or zero when it does not say.
-  private long secondsSinceHeartbeat() {
-    return kafkaConsumer
+  /// Whether the client has sent its group a heartbeat since a poll last failed. A client that left
+  /// the group for good sends none, and may have dropped the error that says so. The reverse does
+  /// not hold: a live member also sends none while its coordinator is down or a record holds up the
+  /// poll loop. So a missing heartbeat keeps the consumer unhealthy and never stops it.
+  private boolean heartbeatSentSinceFailure() {
+    final var secondsAgo = kafkaConsumer
       .metrics()
       .entrySet()
       .stream()
@@ -1461,8 +1450,10 @@ public class KPipeConsumer implements AutoCloseable {
       .map(metric -> metric.getValue().metricValue())
       .filter(Number.class::isInstance)
       .mapToLong(seconds -> ((Number) seconds).longValue())
-      .max()
-      .orElse(0);
+      .findFirst();
+    // Below zero means that the client never sent one. A client without the metric cannot tell.
+    if (secondsAgo.isEmpty()) return true;
+    return secondsAgo.getAsLong() >= 0 && secondsAgo.getAsLong() < pollFailures.sinceFailure().toSeconds();
   }
 
   private boolean allowed(final String topic) {

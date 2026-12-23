@@ -36,6 +36,7 @@ final class PollFailures {
   private long loggedNanos;
   /// Whether a poll has returned since the last failure.
   private boolean returned;
+  private long failedNanos;
 
   /// @param clock a monotonic clock in nanoseconds
   /// @param maxPollInterval the consumer's `max.poll.interval.ms`. The delay stays at or below a
@@ -56,6 +57,7 @@ final class PollFailures {
     final var next = delay.isZero() ? FIRST_DELAY : delay.multipliedBy(2);
     delay = next.compareTo(maxDelay) > 0 ? maxDelay : next;
     returned = false;
+    failedNanos = now;
     return new Retry(delay, log);
   }
 
@@ -77,6 +79,11 @@ final class PollFailures {
   /// Keeps a quiet run open, because what failed is still failing or has only just been retried.
   void extend() {
     run = new Run(run.firstNanos(), clock.getAsLong());
+  }
+
+  /// The time since a poll last threw. Unlike [#quiet], [#extend] does not change it.
+  Duration sinceFailure() {
+    return Duration.ofNanos(clock.getAsLong() - failedNanos);
   }
 
   /// Ends the run.
