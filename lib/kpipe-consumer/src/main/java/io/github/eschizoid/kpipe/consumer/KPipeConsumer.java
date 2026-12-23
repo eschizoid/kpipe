@@ -135,7 +135,8 @@ public class KPipeConsumer implements AutoCloseable {
   /// the exception that was thrown, and the number of retry attempts made.
   ///
   /// @param record the Kafka record that failed processing
-  /// @param exception the exception that occurred during processing
+  /// @param exception the exception that occurred during processing; an [UncaughtErrorException]
+  ///     when processing threw an `Error`
   /// @param retryCount the number of retry attempts made
   public record ProcessingError(ConsumerRecord<byte[], byte[]> record, Exception exception, int retryCount) {}
 

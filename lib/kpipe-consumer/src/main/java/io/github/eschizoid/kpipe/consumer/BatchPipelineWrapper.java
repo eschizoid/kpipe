@@ -189,12 +189,12 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
       // says this topic stopped age-flushing.
       runDispatch(dispatch);
     } catch (final Throwable t) {
-      // In practice only an Error reaches here. The RuntimeException paths through flushLocked are
-      // closed: the sink call and both callback loops catch Exception, a null BatchResult is
-      // handled explicitly, and BatchResult's canonical constructor rejects null collections and
-      // null elements while still inside the user's sink call. "In practice" because System.Logger
-      // is pluggable through the LoggerFinder SPI, so a throwing implementation would arrive here
-      // from the log calls themselves — not defensible, and not worth defending against.
+      // In practice only one of the JVM's own failures reaches here. The other paths through
+      // flushLocked are closed: the sink call and both callback loops catch everything else, a
+      // null BatchResult is handled explicitly, and BatchResult's canonical constructor rejects
+      // null collections and null elements while still inside the user's sink call. "In practice"
+      // because System.Logger is pluggable through the LoggerFinder SPI, so a throwing
+      // implementation would arrive here from the log calls themselves.
       //
       // The age comparison above is a subtler case. BatchPolicy does not bound maxAge, and
       // Duration.toNanos() overflows past roughly 292 years, so a large enough policy would throw
@@ -206,8 +206,8 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
       // The log is what an operator sees. The rethrow is a separate decision: a periodic task that
       // throws is cancelled and never rescheduled, so this permanently stops the age trigger for
       // this topic, and records then flush only on the size threshold and on shutdown drain. That
-      // is the intended trade: the JVM has thrown an Error, and continuing to schedule flushes on
-      // it is worse than letting a low-volume topic miss its age deadline.
+      // is the intended trade: the JVM itself has failed, and continuing to schedule flushes on it
+      // is worse than letting a low-volume topic miss its age deadline.
       LOGGER.log(Level.ERROR, "Batch tick failed for topic {0}: {1}", topic, t.getMessage(), t);
       throw t;
     }
@@ -247,8 +247,9 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
     try {
       dispatch = flush(snapshot, values, contexts);
     } catch (final Throwable t) {
-      // `flush` catches every Exception the sink can raise, so reaching here means an Error. The
-      // records have already left the buffer, so the gauge has to come down even though no dispatch
+      // `flush` catches everything the sink can raise except the JVM's own failures, so reaching
+      // here means one of those. The records have already left the buffer, so the gauge has to come
+      // down even though no dispatch
       // will run for them.
       bufferedCount.addAndGet(-size);
       throw t;
@@ -345,6 +346,10 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
       if (interruptedFlush(e)) return leaveUnmarked(snapshot, e);
       logBatchFailure("threw", size, e);
       return failAll(snapshot, e);
+    } catch (final Error e) {
+      final var failure = UncaughtErrorException.routing(e);
+      logBatchFailure("threw", size, failure);
+      return failAll(snapshot, failure);
     }
     if (result == null) {
       if (interruptedFlush(null)) return leaveUnmarked(snapshot, null);
@@ -428,7 +433,8 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
             retries,
             entry.span()
           );
-        } catch (final Exception callbackEx) {
+        } catch (final Throwable callbackEx) {
+          if (UncaughtErrorException.isJvmFailure(callbackEx)) throw callbackEx;
           if (callbackEx instanceof InterruptedException) Thread.currentThread().interrupt();
           LOGGER.log(
             Level.ERROR,
@@ -489,7 +495,8 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
       for (final var entry : snapshot) {
         try {
           callbacks.onBatchFailure(entry.record(), cause, entry.retries(), entry.span());
-        } catch (final Exception callbackEx) {
+        } catch (final Throwable callbackEx) {
+          if (UncaughtErrorException.isJvmFailure(callbackEx)) throw callbackEx;
           if (callbackEx instanceof InterruptedException) Thread.currentThread().interrupt();
           LOGGER.log(
             Level.ERROR,

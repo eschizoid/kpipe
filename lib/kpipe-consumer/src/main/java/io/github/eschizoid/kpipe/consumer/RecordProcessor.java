@@ -255,7 +255,9 @@ final class RecordProcessor {
   /// flag and aborts without retrying and without invoking the error path — teardown recovery is
   /// re-fetch on restart. Once attempts are exhausted, or at once for a [NonRetryableException]
   /// anywhere in the failure's cause chain, the failure goes terminal through
-  /// [#handleProcessingError] with `retryCount` equal to the retries actually performed.
+  /// [#handleProcessingError] with `retryCount` equal to the retries actually performed. An
+  /// `Error` goes terminal at once as an [UncaughtErrorException], unless it is one of the JVM's
+  /// own failures, which escapes.
   private Outcome runWithRetries(
     final ConsumerRecord<byte[], byte[]> record,
     final Tracer.SpanScope span,
@@ -293,6 +295,11 @@ final class RecordProcessor {
           handleProcessingError(record, e, attempt, span);
           return Outcome.PENDING;
         }
+      } catch (final Error e) {
+        final var failure = UncaughtErrorException.routing(e);
+        attemptFailed(record, failure, attempt, span);
+        handleProcessingError(record, failure, attempt, span);
+        return Outcome.PENDING;
       }
     }
     return Outcome.PENDING;
@@ -456,7 +463,10 @@ final class RecordProcessor {
         errorHandler.accept(new KPipeConsumer.ProcessingError(record, cause, retries));
         return null;
       });
-    } catch (final Exception ex) {
+    } catch (final Throwable ex) {
+      // The record is already parked, so a handler that throws, an Error included, changes
+      // nothing else; only the JVM's own failures pass through.
+      if (UncaughtErrorException.isJvmFailure(ex)) throw ex;
       LOGGER.log(
         Level.ERROR,
         "Error handler threw while handling failure at offset {0}: {1}",

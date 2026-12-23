@@ -107,7 +107,7 @@ A record ends in exactly one of three outcomes, a sealed type:
   offset still commits.
 - **Failed.** An operator, the deserializer or the sink threw. After the configured retries the record goes to the error
   handler and, if configured, to the dead-letter topic. A `NonRetryableException` skips the retries, and so do bytes
-  that cannot be decoded.
+  that cannot be decoded and an `Error` such as `StackOverflowError`.
 
 Because "skipped on purpose" and "broken" are different types, they cannot be confused in code or in metrics.
 
