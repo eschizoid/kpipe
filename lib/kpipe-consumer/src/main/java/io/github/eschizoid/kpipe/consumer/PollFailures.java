@@ -38,9 +38,8 @@ final class PollFailures {
   private boolean returned;
 
   /// @param clock a monotonic clock in nanoseconds
-  /// @param maxPollInterval the consumer's `max.poll.interval.ms`; the delay stays well below it,
-  /// so
-  ///     the wait does not get the consumer removed from its group
+  /// @param maxPollInterval the consumer's `max.poll.interval.ms`. The delay stays at or below a
+  ///     third of it, so waiting does not get the consumer removed from its group.
   PollFailures(final LongSupplier clock, final Duration maxPollInterval) {
     this.clock = clock;
     final var third = maxPollInterval.dividedBy(3);

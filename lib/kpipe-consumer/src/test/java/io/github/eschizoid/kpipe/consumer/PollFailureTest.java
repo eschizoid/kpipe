@@ -19,12 +19,15 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.Metric;
+import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.FencedInstanceIdException;
 import org.apache.kafka.common.errors.GroupAuthorizationException;
 import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.errors.UnreleasedInstanceIdException;
 import org.junit.jupiter.api.Test;
 
 /// A consumer whose Kafka polls throw retries at a bounded rate, says so in its health and
@@ -48,6 +51,10 @@ class PollFailureTest {
     /// denied topic.
     final AtomicBoolean throwOnce = new AtomicBoolean();
     final AtomicBoolean topicDenied = new AtomicBoolean();
+    /// Hand the old, empty assignment back until a rebalance is enforced, as the broker does for a
+    /// static member on the classic protocol.
+    final AtomicBoolean staticMember = new AtomicBoolean();
+    final AtomicLong secondsSinceHeartbeat = new AtomicLong();
 
     FailingConsumer() {
       super("earliest");
@@ -56,8 +63,16 @@ class PollFailureTest {
     @Override
     public synchronized void subscribe(final Collection<String> topics, final ConsumerRebalanceListener listener) {
       subscriptions.incrementAndGet();
-      if (topicDenied.get()) return;
       super.subscribe(topics, listener);
+      if (!topicDenied.get() && !staticMember.get()) assign();
+    }
+
+    @Override
+    public synchronized void enforceRebalance(final String reason) {
+      if (!topicDenied.get()) assign();
+    }
+
+    private void assign() {
       rebalance(List.of(PARTITION));
       updateBeginningOffsets(Map.of(PARTITION, 0L));
       addRecord(new ConsumerRecord<>(TOPIC, 0, 0L, "k".getBytes(UTF_8), "v".getBytes(UTF_8)));
@@ -74,9 +89,69 @@ class PollFailureTest {
     }
 
     @Override
+    public synchronized Map<MetricName, ? extends Metric> metrics() {
+      final var name = new MetricName("last-heartbeat-seconds-ago", "consumer-coordinator-metrics", "", Map.of());
+      return Map.of(name, heartbeat(name));
+    }
+
+    private Metric heartbeat(final MetricName name) {
+      return new Metric() {
+        @Override
+        public MetricName metricName() {
+          return name;
+        }
+
+        @Override
+        public Object metricValue() {
+          return (double) secondsSinceHeartbeat.get();
+        }
+      };
+    }
+
+    @Override
     public synchronized List<PartitionInfo> partitionsFor(final String topic, final Duration timeout) {
       if (topicDenied.get()) throw new TopicAuthorizationException(Set.of(topic));
       return List.of();
+    }
+  }
+
+  /// A static member on the classic protocol gets its old assignment back when it subscribes anew.
+  @Test
+  void aStaticMemberGetsAnAllowedTopicThroughARebalance() throws InterruptedException {
+    kafka.failure.set(new TopicAuthorizationException(Set.of(TOPIC)));
+    kafka.throwOnce.set(true);
+    kafka.topicDenied.set(true);
+    kafka.staticMember.set(true);
+    try (final var consumer = consumer("classic", ProcessingMode.PARALLEL)) {
+      consumer.start();
+      TestAwaits.pollUntil(() -> consumer.metrics().pollFailures() == 1L, AWAIT, "the one failed poll");
+      kafka.topicDenied.set(false);
+
+      TestAwaits.pollUntil(
+        () -> {
+          pass(PollFailures.QUIET_PERIOD);
+          return consumer.metrics().records().processed() == 1L && consumer.health().healthy();
+        },
+        AWAIT,
+        "the topic consumed and the consumer healthy"
+      );
+    }
+  }
+
+  /// The client can drop the error that ended it when another one came first, so polls go quiet.
+  /// It sends no heartbeat from then on.
+  @Test
+  void aQuietClientThatLeftItsGroupStopsTheConsumer() throws InterruptedException {
+    kafka.failure.set(new TopicAuthorizationException(Set.of(TOPIC)));
+    kafka.throwOnce.set(true);
+    kafka.secondsSinceHeartbeat.set(61);
+    try (final var consumer = consumer("consumer", ProcessingMode.PARALLEL)) {
+      consumer.start();
+      TestAwaits.pollUntil(() -> consumer.metrics().pollFailures() == 1L, AWAIT, "the one failed poll");
+      assertTrue(consumer.isRunning());
+
+      pass(PollFailures.QUIET_PERIOD);
+      assertTrue(consumer.awaitShutdown(AWAIT), "the consumer stops");
     }
   }
 
@@ -147,7 +222,23 @@ class PollFailureTest {
   /// one can still recover.
   @Test
   void aGroupErrorStopsAConsumerOnTheConsumerProtocol() throws InterruptedException {
-    assertStops(new GroupAuthorizationException("denied"), "consumer");
+    assertStops(new UnreleasedInstanceIdException("another member has this group.instance.id"), "consumer");
+  }
+
+  /// A client whose access is denied before it has joined is still trying to join; one that had
+  /// joined has left the group for good.
+  @Test
+  void deniedGroupAccessStopsOnlyAConsumerThatHadJoined() throws InterruptedException {
+    try (final var consumer = consumer("consumer", ProcessingMode.PARALLEL)) {
+      kafka.failure.set(new GroupAuthorizationException("denied"));
+      consumer.start();
+      TestAwaits.pollUntil(() -> consumer.metrics().pollFailures() >= 3L, AWAIT, "it keeps trying to join");
+
+      kafka.failure.set(null);
+      TestAwaits.pollUntil(() -> consumer.metrics().records().processed() == 1L, AWAIT, "the record processed");
+      kafka.failure.set(new GroupAuthorizationException("denied"));
+      assertTrue(consumer.awaitShutdown(AWAIT), "the consumer stops");
+    }
   }
 
   private void assertStops(final KafkaException failure, final String protocol) throws InterruptedException {

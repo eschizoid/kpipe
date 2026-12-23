@@ -6,9 +6,6 @@ import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.time.Duration;
 import java.util.*;
-import java.util.HashSet;
-import java.util.Properties;
-import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -16,15 +13,18 @@ import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import org.apache.kafka.clients.consumer.*;
-import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.producer.*;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.ApiException;
+import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.FencedInstanceIdException;
+import org.apache.kafka.common.errors.GroupAuthorizationException;
 import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.RetriableException;
+import org.apache.kafka.common.errors.StaleMemberEpochException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.errors.WakeupException;
 
 /// A functional-style Kafka consumer that processes records using a provided function.
@@ -117,6 +117,22 @@ public class KPipeConsumer implements AutoCloseable {
   private final Set<String> deniedTopics = new HashSet<>();
   /// Whether the consumer uses Kafka's `consumer` group protocol rather than `classic`.
   private final boolean consumerGroupProtocol;
+  /// Whether this consumer has been assigned a partition since it started. Consumer thread only.
+  private boolean everAssigned;
+
+  /// The last step taken to be assigned topics that are allowed again. Consumer thread only.
+  private Rejoin rejoin = Rejoin.NONE;
+
+  private enum Rejoin {
+    NONE,
+    SUBSCRIBED,
+    REBALANCED,
+  }
+
+  /// A member sends a heartbeat at least every 15 seconds, the longest interval a broker allows by
+  /// default, so one within this time is alive.
+  private static final Duration LIVE_MEMBER_WITHIN = Duration.ofSeconds(20);
+  private static final Duration DEAD_MEMBER_AFTER = Duration.ofSeconds(60);
   private static final Duration TOPIC_CHECK_TIMEOUT = Duration.ofSeconds(2);
   private static final Duration MAX_PARK = Duration.ofMillis(250);
 
@@ -1312,6 +1328,7 @@ public class KPipeConsumer implements AutoCloseable {
       if (pollFailures.quiet()) checkPollsRecovered();
       final var records = kafkaConsumer.poll(timeout);
       pollFailures.returned(!records.isEmpty());
+      if (!everAssigned) everAssigned = !kafkaConsumer.assignment().isEmpty();
       return records;
     } catch (final WakeupException e) {
       // Expected during shutdown, no need to log
@@ -1361,39 +1378,91 @@ public class KPipeConsumer implements AutoCloseable {
   }
 
   /// Whether the client can never consume again after `failure`. A fenced member cannot on either
-  /// protocol. On the consumer group protocol the client leaves the group for good after any group
-  /// error it does not retry itself, throws once and then returns empty polls. A denied topic is
-  /// not a group error.
+  /// protocol. On the consumer group protocol the client leaves the group for good after a group
+  /// error it does not retry itself, throws once and then returns empty polls. Not such errors:
+  ///
+  /// - A denied topic, which the client keeps asking for.
+  /// - A lost membership, because the client joins again by itself.
+  /// - Denied access before the first assignment, because the client is then still trying to join.
   private boolean endsTheClient(final Exception failure) {
     if (failure instanceof FencedInstanceIdException) return true;
-    return (
-      consumerGroupProtocol &&
-      failure instanceof ApiException &&
-      !(failure instanceof RetriableException) &&
-      !(failure instanceof TopicAuthorizationException)
-    );
+    if (!consumerGroupProtocol) return false;
+    return switch (failure) {
+      case RetriableException _, TopicAuthorizationException _ -> false;
+      case UnknownMemberIdException _, StaleMemberEpochException _ -> false;
+      case AuthenticationException _, GroupAuthorizationException _ -> everAssigned;
+      case ApiException _ -> true;
+      default -> false;
+    };
   }
 
   /// Decides whether a run of failed polls is over, once none has failed for a while. Quiet polls
-  /// do not show that a denied topic is allowed again: on the classic protocol the client joins the
-  /// group without the topic and does not ask for it again until its metadata expires. So each
-  /// denied topic is asked for here, and once all are allowed the consumer subscribes anew to be
-  /// assigned those it is missing.
+  /// alone do not show it: a client can go quiet without a denied topic, or after it has left the
+  /// group for good. The run stays open until this finds neither.
   private void checkPollsRecovered() {
-    if (!deniedTopics.isEmpty()) {
-      pollFailures.extend();
-      if (!deniedTopics.stream().allMatch(this::allowed)) return;
-      final var assigned = kafkaConsumer.assignment().stream().map(TopicPartition::topic).collect(Collectors.toSet());
-      final var missing = !assigned.containsAll(deniedTopics);
-      deniedTopics.clear();
-      if (missing && !consumerGroupProtocol) {
-        kafkaConsumer.unsubscribe();
-        subscribe();
+    pollFailures.extend();
+    if (!deniedTopics.stream().allMatch(this::allowed)) return;
+    if (consumerGroupProtocol) {
+      final var sinceHeartbeat = secondsSinceHeartbeat();
+      if (sinceHeartbeat > DEAD_MEMBER_AFTER.toSeconds()) {
+        LOGGER.log(
+          Level.ERROR,
+          "This consumer sent its group no heartbeat for {0} s after failed polls, so its client has left the " +
+            "group for good; stopping",
+          sinceHeartbeat
+        );
+        transitionToClosing();
+        return;
       }
+      if (sinceHeartbeat > LIVE_MEMBER_WITHIN.toSeconds()) return;
+    } else if (rejoiningForAllowedTopics()) {
       return;
     }
+    deniedTopics.clear();
+    rejoin = Rejoin.NONE;
     pollFailures.end();
     LOGGER.log(Level.INFO, "Kafka polls are succeeding again");
+  }
+
+  /// On the classic protocol, takes the next step to be assigned topics that were denied and are
+  /// now allowed. The client joined its group without them and asks for them again only when its
+  /// metadata expires, so the consumer subscribes anew. A static member then gets its old
+  /// assignment back, without the topics, and needs a rebalance as well. A member still without
+  /// them after both has no partition of theirs to take.
+  ///
+  /// @return whether a step was taken, whose result the next check reads
+  private boolean rejoiningForAllowedTopics() {
+    final var assigned = kafkaConsumer.assignment().stream().map(TopicPartition::topic).collect(Collectors.toSet());
+    if (assigned.containsAll(deniedTopics)) return false;
+    switch (rejoin) {
+      case NONE -> {
+        kafkaConsumer.unsubscribe();
+        subscribe();
+        rejoin = Rejoin.SUBSCRIBED;
+      }
+      case SUBSCRIBED -> {
+        kafkaConsumer.enforceRebalance("topics that were denied are allowed again");
+        rejoin = Rejoin.REBALANCED;
+      }
+      case REBALANCED -> {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Seconds since the client last sent its group a heartbeat, or zero when it does not say.
+  private long secondsSinceHeartbeat() {
+    return kafkaConsumer
+      .metrics()
+      .entrySet()
+      .stream()
+      .filter(metric -> metric.getKey().name().equals("last-heartbeat-seconds-ago"))
+      .map(metric -> metric.getValue().metricValue())
+      .filter(Number.class::isInstance)
+      .mapToLong(seconds -> ((Number) seconds).longValue())
+      .max()
+      .orElse(0);
   }
 
   private boolean allowed(final String topic) {
