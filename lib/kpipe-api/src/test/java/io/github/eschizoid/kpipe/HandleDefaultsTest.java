@@ -27,7 +27,7 @@ class HandleDefaultsTest {
 
     @Override
     public HealthSnapshot health() {
-      return new HealthSnapshot(true, Set.of(), CircuitBreakerState.CLOSED);
+      return new HealthSnapshot(true, Set.of(), CircuitBreakerState.CLOSED, false);
     }
 
     @Override

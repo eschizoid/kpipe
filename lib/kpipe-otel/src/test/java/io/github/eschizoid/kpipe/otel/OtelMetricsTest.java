@@ -57,7 +57,7 @@ class OtelMetricsTest {
 
     @Override
     public HealthSnapshot health() {
-      return new HealthSnapshot(true, Set.of(), state);
+      return new HealthSnapshot(true, Set.of(), state, false);
     }
   }
 
@@ -98,7 +98,8 @@ class OtelMetricsTest {
       Map.of(TOPIC, 2 * inFlight),
       backpressure,
       breaker,
-      new MetricsSnapshot.Commits(8, 1)
+      new MetricsSnapshot.Commits(8, 1),
+      3
     );
   }
 
@@ -286,6 +287,7 @@ class OtelMetricsTest {
     assertEquals(40L, sum(m, "kpipe.consumer.records.processed", ON_TOPIC), "consumers sharing a group add up");
     assertEquals(3L, sum(m, "kpipe.consumer.records.processed", otherOnTopic));
     assertEquals(40L, sum(m, "kpipe.consumer.backpressure.pauses", GROUP_ONLY));
+    assertEquals(6L, sum(m, "kpipe.consumer.poll.failures", GROUP_ONLY));
     assertEquals(2L, consumersIn(m, "closed"), "both consumers in the group are closed");
     assertEquals(1L, sum(m, "kpipe.consumer.circuit_breaker.state", inState("other-group", "open")));
     final Collection<HistogramPointData> times = metric(m, "kpipe.consumer.processing.duration")

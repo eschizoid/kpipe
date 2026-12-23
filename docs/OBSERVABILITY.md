@@ -30,6 +30,9 @@ the next one retries from there; a failed commit on revoke or at close is not re
 partition counts as a failure, because Kafka rejects that commit. A custom `OffsetManager` commits on its own, and its
 commits are not counted.
 
+`pollFailures()` counts the Kafka polls that threw, for example because an ACL denies the topic. The consumer keeps
+polling, after a delay that grows from 100 ms to 10 seconds, so it recovers once the cause is fixed.
+
 `m.lag()` and `m.lag("orders")` give the offsets between the consumer's position and the end of the log (the high
 watermark, or the last stable offset under `read_committed`), summed over its assigned partitions. The poll loop reads
 them at most once a second. A fetching partition's lag comes from the client's fetch state; the Kafka client may ask the
@@ -46,7 +49,7 @@ closes, after its last records are counted. The keys follow the OpenTelemetry in
 and `circuit_breaker.state` is the current state:
 
 ```text
-kpipe metrics [orders group=billing] received=120 processed=117 filtered=1 failed=2 retries=3 dlq.sent=2 dlq.failed=0 in_flight=0 lag=14 processing.avg=4.2ms backpressure.pauses=0 backpressure.time=0.0ms circuit_breaker.state=closed circuit_breaker.trips=0 circuit_breaker.open_time=0.0ms offsets.commits=4 offsets.commit_failures=0
+kpipe metrics [orders group=billing] received=120 processed=117 filtered=1 failed=2 retries=3 dlq.sent=2 dlq.failed=0 in_flight=0 lag=14 processing.avg=4.2ms backpressure.pauses=0 backpressure.time=0.0ms circuit_breaker.state=closed circuit_breaker.trips=0 circuit_breaker.open_time=0.0ms offsets.commits=4 offsets.commit_failures=0 poll.failures=0
 ```
 
 ## OpenTelemetry metrics
@@ -92,6 +95,7 @@ is a histogram recorded once per processed record on per-record routes.
 | `kpipe.consumer.circuit_breaker.state`     | UpDownCounter, per state | `{consumer}` | Consumers whose circuit breaker is in each state                   |
 | `kpipe.consumer.offsets.commits`           | Counter                  | `{commit}`   | Offset commits the default offset manager made                     |
 | `kpipe.consumer.offsets.commit_failures`   | Counter                  | `{commit}`   | Offset commits that failed or did not finish in time               |
+| `kpipe.consumer.poll.failures`             | Counter                  | `{poll}`     | Kafka polls that threw                                             |
 
 Every consumer instrument carries `messaging.consumer.group.name` (the consumer's `group.id`) when one is set. Per-topic
 instruments also carry `messaging.destination.name`, and the state counter carries `kpipe.circuit_breaker.state`
@@ -225,7 +229,7 @@ idempotent.
 
 ## Health endpoint
 
-`HttpHealthServer` serves `Handle.health()` over HTTP for Kubernetes or any orchestrator that polls an endpoint:
+`HttpHealthServer` serves `Handle.health()` over HTTP for a readiness probe or a monitor that polls an endpoint:
 
 ```java
 try (final var handle = KPipe.json("orders", props).toConsole().start();
@@ -234,16 +238,26 @@ try (final var handle = KPipe.json("orders", props).toConsole().start();
 }
 ```
 
-Each `GET` reads one snapshot and answers `200` when it is healthy, `503` otherwise:
+Each `GET` reads one snapshot and answers `200` when it is healthy, `503` otherwise. A consumer is healthy while it
+runs, its circuit breaker is not open and its Kafka polls have not been failing for 30 seconds or more:
 
 ```json
-{ "healthy": true, "running": true, "pauseSources": ["backpressure"], "circuitBreaker": "closed" }
+{
+  "healthy": true,
+  "running": true,
+  "pauseSources": ["backpressure"],
+  "circuitBreaker": "closed",
+  "pollsFailing": false
+}
 ```
 
 Enum values are lowercase, as in the OpenTelemetry attributes and the metrics log line. A snapshot supplier that throws
 or returns null answers `503` with `{"healthy": false}`. `HEAD` answers like `GET` without a body; any other method
 answers `405` with `Allow: GET, HEAD`. The `HEALTH_HTTP_ENABLED` (default `true`), `HEALTH_HTTP_HOST` (`0.0.0.0`),
 `HEALTH_HTTP_PORT` (`8080`) and `HEALTH_HTTP_PATH` (`/health`) environment variables configure it.
+
+Use the endpoint for alerts and readiness probes. A restart fixes neither a failing downstream system nor a missing ACL,
+so do not restart a consumer because of a `503`; for a liveness probe, serve `handle.health().running()` yourself.
 
 ## Local dashboard
 

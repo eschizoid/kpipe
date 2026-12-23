@@ -13,22 +13,29 @@ import org.junit.jupiter.api.Test;
 class HealthSnapshotTest {
 
   @Test
+  void failingPollsMakeARunningConsumerUnhealthy() {
+    assertFalse(new HealthSnapshot(true, Set.of(), CircuitBreakerState.CLOSED, true).healthy());
+  }
+
+  @Test
   void pausedIsTrueExactlyWhenASourceHoldsAPause() {
-    assertFalse(new HealthSnapshot(true, Set.of(), CircuitBreakerState.CLOSED).paused());
-    assertTrue(new HealthSnapshot(true, Set.of(PauseSource.BACKPRESSURE), CircuitBreakerState.CLOSED).paused());
+    assertFalse(new HealthSnapshot(true, Set.of(), CircuitBreakerState.CLOSED, false).paused());
+    assertTrue(new HealthSnapshot(true, Set.of(PauseSource.BACKPRESSURE), CircuitBreakerState.CLOSED, false).paused());
   }
 
   @Test
   void healthyNeedsARunningConsumerWithItsBreakerNotOpen() {
-    assertTrue(new HealthSnapshot(true, Set.of(PauseSource.MANUAL), CircuitBreakerState.HALF_OPEN).healthy());
-    assertFalse(new HealthSnapshot(true, Set.of(PauseSource.CIRCUIT_BREAKER), CircuitBreakerState.OPEN).healthy());
-    assertFalse(new HealthSnapshot(false, Set.of(), CircuitBreakerState.CLOSED).healthy());
+    assertTrue(new HealthSnapshot(true, Set.of(PauseSource.MANUAL), CircuitBreakerState.HALF_OPEN, false).healthy());
+    assertFalse(
+      new HealthSnapshot(true, Set.of(PauseSource.CIRCUIT_BREAKER), CircuitBreakerState.OPEN, false).healthy()
+    );
+    assertFalse(new HealthSnapshot(false, Set.of(), CircuitBreakerState.CLOSED, false).healthy());
   }
 
   @Test
   void pauseSourcesAreAnUnmodifiableCopyInDeclarationOrder() {
     final var sources = new HashSet<>(Set.of(PauseSource.CIRCUIT_BREAKER, PauseSource.MANUAL));
-    final var snapshot = new HealthSnapshot(true, sources, CircuitBreakerState.CLOSED);
+    final var snapshot = new HealthSnapshot(true, sources, CircuitBreakerState.CLOSED, false);
     sources.add(PauseSource.BACKPRESSURE);
 
     assertEquals(List.of(PauseSource.MANUAL, PauseSource.CIRCUIT_BREAKER), List.copyOf(snapshot.pauseSources()));
@@ -37,7 +44,7 @@ class HealthSnapshotTest {
 
   @Test
   void nullComponentsAreRejected() {
-    assertThrows(NullPointerException.class, () -> new HealthSnapshot(true, null, CircuitBreakerState.CLOSED));
-    assertThrows(NullPointerException.class, () -> new HealthSnapshot(true, Set.of(), null));
+    assertThrows(NullPointerException.class, () -> new HealthSnapshot(true, null, CircuitBreakerState.CLOSED, false));
+    assertThrows(NullPointerException.class, () -> new HealthSnapshot(true, Set.of(), null, false));
   }
 }

@@ -14,6 +14,7 @@ import java.util.function.BooleanSupplier;
 import org.apache.kafka.clients.consumer.*;
 import org.apache.kafka.clients.producer.*;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.FencedInstanceIdException;
 import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.WakeupException;
 
@@ -102,6 +103,7 @@ public class KPipeConsumer implements AutoCloseable {
   /// signals pause transitions through a PauseLifecycleHook that wakes the consumer thread, and
   /// metric events through a HealthMetricsObserver bound to the counters.
   private final ConsumerHealthController healthController;
+  private final PollFailures pollFailures;
 
   private final KPipeProducer<byte[], byte[]> kpipeProducer;
 
@@ -260,6 +262,7 @@ public class KPipeConsumer implements AutoCloseable {
       this.exporter = new GuardedMetricsExporter(settings.metricsExporter());
       this.consumerGroup = builder.kafkaProps.getProperty("group.id");
 
+      this.pollFailures = new PollFailures(builder.pollFailureClock);
       this.healthController = new ConsumerHealthController(
         bp,
         settings.circuitBreaker(),
@@ -589,6 +592,13 @@ public class KPipeConsumer implements AutoCloseable {
             sampleLag();
             if (records != null && !records.isEmpty()) processRecords(records);
           }
+        } catch (final FencedInstanceIdException e) {
+          LOGGER.log(
+            Level.ERROR,
+            "Another consumer joined the group with this consumer's group.instance.id; stopping, because Kafka " +
+              "will not let this one consume again",
+            e
+          );
         } catch (final Exception e) {
           if (isRunning()) LOGGER.log(Level.WARNING, "Error in consumer thread", e);
         } finally {
@@ -818,14 +828,18 @@ public class KPipeConsumer implements AutoCloseable {
     return s == ConsumerState.CLOSING || s == ConsumerState.CLOSED;
   }
 
-  /// The consumer's health now: whether it runs, which sources hold a pause, and the circuit
-  /// breaker's state, each read once. Serve [HealthSnapshot#healthy()] from a liveness
-  /// probe rather than [#isRunning()], which is still true while an open breaker has halted
-  /// consumption.
+  /// The consumer's health now: whether it runs, which sources hold a pause, the circuit breaker's
+  /// state and whether its polls keep failing, each read once. [#isRunning()] stays true while an
+  /// open breaker or failing polls have halted consumption; [HealthSnapshot#healthy()] does not.
   ///
   /// @return an immutable snapshot of this consumer's health
   public HealthSnapshot health() {
-    return new HealthSnapshot(isRunning(), healthController.pauseSources(), healthController.circuitBreakerState());
+    return new HealthSnapshot(
+      isRunning(),
+      healthController.pauseSources(),
+      healthController.circuitBreakerState(),
+      pollFailures.persistent()
+    );
   }
 
   /// Atomically transitions from RUNNING to CLOSING. Uses a single-read CAS to avoid the
@@ -1280,7 +1294,9 @@ public class KPipeConsumer implements AutoCloseable {
 
   private ConsumerRecords<byte[], byte[]> pollRecords(final Duration timeout) {
     try {
-      return kafkaConsumer.poll(timeout);
+      final var records = kafkaConsumer.poll(timeout);
+      if (pollFailures.returned(!records.isEmpty())) LOGGER.log(Level.INFO, "Kafka polls are succeeding again");
+      return records;
     } catch (final WakeupException e) {
       // Expected during shutdown, no need to log
       return null;
@@ -1288,10 +1304,22 @@ public class KPipeConsumer implements AutoCloseable {
       // Propagate interruption
       Thread.currentThread().interrupt();
       return null;
+    } catch (final FencedInstanceIdException e) {
+      throw e;
     } catch (final Exception e) {
-      // Only log if we're not shutting down
-      if (isRunning()) LOGGER.log(Level.WARNING, "Error during Kafka poll operation", e);
+      if (isRunning()) waitAfterFailedPoll(e);
       return null;
     }
+  }
+
+  /// Counts and logs a failed poll, then waits before the loop polls again. Most failures end when
+  /// someone restores an ACL, a credential or a broker, so the consumer keeps trying, at a rate
+  /// that floods neither the log nor the broker. `close()` and a pause edge unpark the thread, so
+  /// neither waits for the delay.
+  private void waitAfterFailedPoll(final Exception failure) {
+    counters.pollFailed();
+    final var delay = pollFailures.failed();
+    LOGGER.log(Level.WARNING, "Kafka poll failed; polling again in %d ms".formatted(delay.toMillis()), failure);
+    LockSupport.parkNanos(delay.toNanos());
   }
 }
