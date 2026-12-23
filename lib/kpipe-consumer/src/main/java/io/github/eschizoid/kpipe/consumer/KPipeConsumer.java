@@ -1423,9 +1423,8 @@ public class KPipeConsumer implements AutoCloseable {
     }
   }
 
-  /// Waits for `time`, or until the consumer stops running or its thread is interrupted. It parks
-  // in
-  /// short steps, because an unpark from `close()` can be used up before the thread parks.
+  /// Waits for `time`, or until the consumer stops running or its thread is interrupted. It
+  /// parks in short steps, because an unpark from `close()` can be used up before the thread parks.
   private void waitWhileRunning(final Duration time) {
     final var deadline = System.nanoTime() + time.toNanos();
     while (isRunning() && !Thread.currentThread().isInterrupted()) {

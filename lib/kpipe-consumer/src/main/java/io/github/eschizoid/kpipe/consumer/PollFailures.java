@@ -9,7 +9,7 @@ import java.util.function.LongSupplier;
 /// A poll that returns proves little. A client that is denied one topic returns records from the
 /// others, and on the classic protocol it throws once and then returns empty polls. So a run ends
 /// only through [#end], which the consumer calls once [#quiet] holds and it has checked what
-// failed.
+/// failed.
 ///
 /// The consumer thread reports the polls; any thread may read [#persistent].
 final class PollFailures {
@@ -39,7 +39,7 @@ final class PollFailures {
 
   /// @param clock a monotonic clock in nanoseconds
   /// @param maxPollInterval the consumer's `max.poll.interval.ms`; the delay stays well below it,
-  // so
+  /// so
   ///     the wait does not get the consumer removed from its group
   PollFailures(final LongSupplier clock, final Duration maxPollInterval) {
     this.clock = clock;
