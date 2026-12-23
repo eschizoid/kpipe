@@ -533,7 +533,8 @@ final class RecordProcessor {
     topic.failed.increment();
     try {
       errorHandler.accept(new KPipeConsumer.ProcessingError(record, e, 0));
-    } catch (final Exception ex) {
+    } catch (final Throwable ex) {
+      if (UncaughtErrorException.isJvmFailure(ex)) throw ex;
       LOGGER.log(
         Level.ERROR,
         () -> "Error handler threw while handling rejected task at offset " + record.offset(),

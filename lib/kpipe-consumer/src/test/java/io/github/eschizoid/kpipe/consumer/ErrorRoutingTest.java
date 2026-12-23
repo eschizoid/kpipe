@@ -127,8 +127,8 @@ class ErrorRoutingTest {
     }
   }
 
-  /// The handler throws too, so this also covers a failure callback that throws an `Error` while
-  /// the whole batch is being failed.
+  /// The handler throws too, so this also covers an error handler that throws an `Error` while the
+  /// whole batch is being failed.
   @Test
   void anErrorFromABatchSinkFailsEveryRecordInTheBatch() throws Exception {
     final var handlerCalls = new AtomicInteger();
