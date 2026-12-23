@@ -122,6 +122,7 @@ public final class AvroFormat implements MessageFormat<GenericRecord> {
   /// @param data the record to serialize
   /// @return the binary-encoded bytes
   /// @throws UnsupportedOperationException if this format is in Schema-Registry mode
+  /// @throws NonRetryableException if the record is nested too deeply to encode
   @Override
   public byte[] serialize(final GenericRecord data) {
     if (resolver != null) throw new UnsupportedOperationException(

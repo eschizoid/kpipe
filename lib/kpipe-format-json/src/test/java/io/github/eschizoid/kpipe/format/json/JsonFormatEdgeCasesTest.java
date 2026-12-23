@@ -114,7 +114,9 @@ class JsonFormatEdgeCasesTest {
     smallStack.join();
 
     assertInstanceOf(MalformedRecordException.class, decodeFailure.get());
+    assertInstanceOf(StackOverflowError.class, decodeFailure.get().getCause());
     assertInstanceOf(NonRetryableException.class, encodeFailure.get());
+    assertInstanceOf(StackOverflowError.class, encodeFailure.get().getCause());
   }
 
   /// Asserts the input fails as the format's own decode error: a [MalformedRecordException] whose

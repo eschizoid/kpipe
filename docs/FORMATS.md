@@ -42,6 +42,9 @@ schema does not have, a payload the format cannot parse, and a payload nested to
 retries, goes to the error handler and the dead-letter topic, and does not count toward the circuit breaker unless its
 dead-letter send fails.
 
+A record can decode and still be nested too deeply to encode. `serialize` then throws a plain `NonRetryableException`:
+the record takes the same path without retries, but it is not a `MalformedRecordException`, because its bytes were fine.
+
 A Schema Registry lookup that fails is different. The registry may be down, so that failure keeps its own type and is
 retried. To route bad bytes on their own, test `error.exception() instanceof MalformedRecordException` in the error
 handler. A custom `MessageFormat` should throw `MalformedRecordException` for bytes it cannot decode, and any other

@@ -49,6 +49,7 @@ public final class JsonFormat implements MessageFormat<Map<String, Object>> {
   ///
   /// @param data the data to serialize
   /// @return the serialized byte array
+  /// @throws NonRetryableException if the map is nested too deeply to encode
   @Override
   public byte[] serialize(final Map<String, Object> data) {
     if (data == null) return null;
