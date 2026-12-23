@@ -68,29 +68,30 @@ try (var handle = KPipe.json("orders", kafkaProps)
 
 Every instrument except the processing-time histogram is observable. One batch callback per exporter reads every running
 consumer's `MetricsSnapshot` at each collection and adds the final counts of consumers that have closed, so each running
-consumer reports the numbers its `Handle.metrics()` returns; the state counter reads `Handle.health()`. Processing time
-is a histogram recorded once per processed record on per-record routes.
+consumer reports the numbers its `Handle.metrics()` returns; the state and unhealthy counters read `Handle.health()`.
+Processing time is a histogram recorded once per processed record on per-record routes.
 
-| Instrument                                 | Type                     | Unit         | Description                                                        |
-| ------------------------------------------ | ------------------------ | ------------ | ------------------------------------------------------------------ |
-| `kpipe.consumer.records.received`          | Counter, per topic       | `{record}`   | Records the consumer started processing                            |
-| `kpipe.consumer.records.processed`         | Counter, per topic       | `{record}`   | Records that passed every operator to the sink                     |
-| `kpipe.consumer.records.filtered`          | Counter, per topic       | `{record}`   | Records dropped on purpose: filtered, or no pipeline for the topic |
-| `kpipe.consumer.records.failed`            | Counter, per topic       | `{record}`   | Records that failed after retries, or at once                      |
-| `kpipe.consumer.records.retries`           | Counter, per topic       | `{retry}`    | Retry attempts, not counting first attempts                        |
-| `kpipe.consumer.dlq.sent`                  | Counter, per topic       | `{record}`   | Failed records written to the dead-letter topic                    |
-| `kpipe.consumer.dlq.failed`                | Counter, per topic       | `{record}`   | Failed records whose dead-letter write failed                      |
-| `kpipe.consumer.records.in_flight`         | UpDownCounter            | `{record}`   | Records the consumer holds: processing, queued, or buffered        |
-| `kpipe.consumer.lag`                       | UpDownCounter, per topic | `{record}`   | Records between the consumer's position and the end of the log     |
-| `kpipe.consumer.processing.duration`       | Histogram, per topic     | `s`          | Time from receiving a record to its sink, retries included         |
-| `kpipe.consumer.backpressure.pauses`       | Counter                  | `{pause}`    | Times backpressure paused consumption                              |
-| `kpipe.consumer.backpressure.time`         | Counter                  | `s`          | Time paused by backpressure                                        |
-| `kpipe.consumer.circuit_breaker.trips`     | Counter                  | `{trip}`     | Times the circuit breaker opened                                   |
-| `kpipe.consumer.circuit_breaker.open_time` | Counter                  | `s`          | Time the circuit breaker spent open                                |
-| `kpipe.consumer.circuit_breaker.state`     | UpDownCounter, per state | `{consumer}` | Consumers whose circuit breaker is in each state                   |
-| `kpipe.consumer.offsets.commits`           | Counter                  | `{commit}`   | Offset commits the default offset manager made                     |
-| `kpipe.consumer.offsets.commit_failures`   | Counter                  | `{commit}`   | Offset commits that failed or did not finish in time               |
-| `kpipe.consumer.poll.failures`             | Counter                  | `{poll}`     | Kafka polls that threw                                             |
+| Instrument                                 | Type                     | Unit         | Description                                                               |
+| ------------------------------------------ | ------------------------ | ------------ | ------------------------------------------------------------------------- |
+| `kpipe.consumer.records.received`          | Counter, per topic       | `{record}`   | Records the consumer started processing                                   |
+| `kpipe.consumer.records.processed`         | Counter, per topic       | `{record}`   | Records that passed every operator to the sink                            |
+| `kpipe.consumer.records.filtered`          | Counter, per topic       | `{record}`   | Records dropped on purpose: filtered, or no pipeline for the topic        |
+| `kpipe.consumer.records.failed`            | Counter, per topic       | `{record}`   | Records that failed after retries, or at once                             |
+| `kpipe.consumer.records.retries`           | Counter, per topic       | `{retry}`    | Retry attempts, not counting first attempts                               |
+| `kpipe.consumer.dlq.sent`                  | Counter, per topic       | `{record}`   | Failed records written to the dead-letter topic                           |
+| `kpipe.consumer.dlq.failed`                | Counter, per topic       | `{record}`   | Failed records whose dead-letter write failed                             |
+| `kpipe.consumer.records.in_flight`         | UpDownCounter            | `{record}`   | Records the consumer holds: processing, queued, or buffered               |
+| `kpipe.consumer.lag`                       | UpDownCounter, per topic | `{record}`   | Records between the consumer's position and the end of the log            |
+| `kpipe.consumer.processing.duration`       | Histogram, per topic     | `s`          | Time from receiving a record to its sink, retries included                |
+| `kpipe.consumer.backpressure.pauses`       | Counter                  | `{pause}`    | Times backpressure paused consumption                                     |
+| `kpipe.consumer.backpressure.time`         | Counter                  | `s`          | Time paused by backpressure                                               |
+| `kpipe.consumer.circuit_breaker.trips`     | Counter                  | `{trip}`     | Times the circuit breaker opened                                          |
+| `kpipe.consumer.circuit_breaker.open_time` | Counter                  | `s`          | Time the circuit breaker spent open                                       |
+| `kpipe.consumer.circuit_breaker.state`     | UpDownCounter, per state | `{consumer}` | Consumers whose circuit breaker is in each state                          |
+| `kpipe.consumer.offsets.commits`           | Counter                  | `{commit}`   | Offset commits the default offset manager made                            |
+| `kpipe.consumer.offsets.commit_failures`   | Counter                  | `{commit}`   | Offset commits that failed or did not finish in time                      |
+| `kpipe.consumer.poll.failures`             | Counter                  | `{poll}`     | Kafka polls that threw                                                    |
+| `kpipe.consumer.unhealthy`                 | UpDownCounter            | `{consumer}` | Running consumers whose breaker is open or whose Kafka polls keep failing |
 
 Every consumer instrument carries `messaging.consumer.group.name` (the consumer's `group.id`) when one is set. Per-topic
 instruments also carry `messaging.destination.name`, and the state counter carries `kpipe.circuit_breaker.state`
@@ -99,9 +100,9 @@ topic add up into the same series.
 
 When a consumer closes, its final counts, including records flushed during shutdown, stay in its counters for as long as
 the exporter lives, so a counter never goes down when one of the consumers adding into it closes. The closed consumer
-drops out of `in_flight`, the lag and the state counter. Close consumers before shutting down the OTel SDK, so the SDK's
-final collection includes their final counts. Retired totals are kept per group and topic, so their size grows only with
-the number of distinct groups and topics ever seen.
+drops out of `in_flight`, the lag, the state counter and `unhealthy`. Close consumers before shutting down the OTel SDK,
+so the SDK's final collection includes their final counts. Retired totals are kept per group and topic, so their size
+grows only with the number of distinct groups and topics ever seen.
 
 A rising `filtered` or `failed` count while the sink stays flat is the usual sign of a pipeline silently dropping
 records, and it shows up here without any extra wiring.

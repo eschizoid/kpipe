@@ -141,6 +141,7 @@ waits for the broker's ack, counts as processed or failed.
 | `kpipe.consumer.circuit_breaker.state` (consumers per state)                           | up-down counter            |
 | `kpipe.consumer.offsets.{commits,commit_failures}` (default offset manager only)       | counter                    |
 | `kpipe.consumer.poll.failures`                                                         | counter                    |
+| `kpipe.consumer.unhealthy`                                                             | up-down counter            |
 | `kpipe.schema_registry.cache.{hits,misses,size}` (via `KPipeOtel.schemaRegistryCache`) | counter / gauge            |
 
 Log-based fallback: `withMetricsLog(Duration)` writes one `key=value` line per interval to the

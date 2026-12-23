@@ -1,6 +1,7 @@
 package io.github.eschizoid.kpipe.otel;
 
 import io.github.eschizoid.kpipe.consumer.CircuitBreakerState;
+import io.github.eschizoid.kpipe.consumer.HealthSnapshot;
 import io.github.eschizoid.kpipe.consumer.MetricsExporter;
 import io.github.eschizoid.kpipe.consumer.MetricsSnapshot;
 import io.github.eschizoid.kpipe.consumer.MetricsSource;
@@ -32,7 +33,8 @@ import java.util.function.LongSupplier;
 ///
 /// Record, backpressure and circuit-breaker counts are observable instruments read from each
 /// consumer's `MetricsSnapshot` in one batch callback per collection, so each consumer reports the
-/// numbers its `Handle.metrics()` returns; the state instrument reads `Handle.health()`.
+/// numbers its `Handle.metrics()` returns; the state and unhealthy instruments read
+/// `Handle.health()`.
 /// Processing time is a histogram recorded per processed record on per-record routes.
 ///
 /// | Instrument | Kind | Unit |
@@ -55,6 +57,7 @@ import java.util.function.LongSupplier;
 /// | `kpipe.consumer.offsets.commits` | counter | `{commit}` |
 /// | `kpipe.consumer.offsets.commit_failures` | counter | `{commit}` |
 /// | `kpipe.consumer.poll.failures` | counter | `{poll}` |
+/// | `kpipe.consumer.unhealthy` | up-down counter | `{consumer}` |
 ///
 /// Every instrument carries `messaging.consumer.group.name` when the consumer has a `group.id`;
 /// per-topic ones also carry `messaging.destination.name`, and the state instrument carries
@@ -64,9 +67,9 @@ import java.util.function.LongSupplier;
 /// One instance serves any number of consumers, and consumers that share a `group.id` and topic
 /// add up into the same series. A closed consumer's final counts stay in its counters for the
 /// instance's lifetime, so a counter never goes down when one of its consumers closes; the
-/// consumer drops out of `in_flight`, the lag and the state instrument. The instance stays
-/// registered with the SDK, so create one per `OpenTelemetry` and share it rather than one per
-/// consumer.
+/// consumer drops out of `in_flight`, the lag, the state and the unhealthy instrument. The
+/// instance stays registered with the SDK, so create one per `OpenTelemetry` and share it rather
+/// than one per consumer.
 final class OtelMetrics implements MetricsExporter {
 
   static final AttributeKey<String> GROUP = AttributeKey.stringKey("messaging.consumer.group.name");
@@ -157,6 +160,11 @@ final class OtelMetrics implements MetricsExporter {
       .setDescription("Kafka polls that threw")
       .setUnit("{poll}")
       .buildObserver();
+    final var unhealthy = meter
+      .upDownCounterBuilder("kpipe.consumer.unhealthy")
+      .setDescription("Consumers whose circuit breaker is open or whose Kafka polls keep failing")
+      .setUnit("{consumer}")
+      .buildObserver();
     final var state = meter
       .upDownCounterBuilder("kpipe.consumer.circuit_breaker.state")
       .setDescription("Consumers whose circuit breaker is in each state")
@@ -187,6 +195,7 @@ final class OtelMetrics implements MetricsExporter {
         collection.inFlight.forEach((attributes, n) -> inFlight.record(n, attributes));
         collection.lag.forEach((attributes, n) -> lag.record(n, attributes));
         collection.states.forEach((attributes, n) -> state.record(n, attributes));
+        collection.unhealthy.forEach((attributes, n) -> unhealthy.record(n, attributes));
       },
       received,
       processed,
@@ -204,7 +213,8 @@ final class OtelMetrics implements MetricsExporter {
       commits,
       commitFailures,
       pollFailures,
-      state
+      state,
+      unhealthy
     );
   }
 
@@ -270,8 +280,10 @@ final class OtelMetrics implements MetricsExporter {
           .lagByTopic()
           .forEach((topic, n) -> collection.lag.merge(export.topicAttributes(topic), n, Long::sum));
         export.stateAttributes.forEach((s, attributes) ->
-          collection.states.merge(attributes, s == reading.state() ? 1L : 0L, Long::sum)
+          collection.states.merge(attributes, s == reading.health().circuitBreaker() ? 1L : 0L, Long::sum)
         );
+        final var health = reading.health();
+        collection.unhealthy.merge(export.group, health.running() && !health.healthy() ? 1L : 0L, Long::sum);
       }
     }
     return collection;
@@ -285,6 +297,7 @@ final class OtelMetrics implements MetricsExporter {
     final Map<Attributes, Long> inFlight = new HashMap<>();
     final Map<Attributes, Long> lag = new HashMap<>();
     final Map<Attributes, Long> states = new HashMap<>();
+    final Map<Attributes, Long> unhealthy = new HashMap<>();
 
     TopicTotals topic(final Attributes attributes) {
       return topics.computeIfAbsent(attributes, _ -> new TopicTotals());
@@ -360,7 +373,7 @@ final class OtelMetrics implements MetricsExporter {
   }
 
   /// What one collection reads from a consumer.
-  private record Reading(MetricsSnapshot metrics, CircuitBreakerState state) {}
+  private record Reading(MetricsSnapshot metrics, HealthSnapshot health) {}
 
   /// One consumer's attributes, the source its counts are read from, and its last good reading.
   private final class ConsumerExport implements Export {
@@ -404,7 +417,7 @@ final class OtelMetrics implements MetricsExporter {
     /// @return the reading, or null when the consumer has never been read successfully
     Reading read() {
       try {
-        last = new Reading(source.metrics(), source.health().circuitBreaker());
+        last = new Reading(source.metrics(), source.health());
       } catch (final RuntimeException e) {
         final var level = readFailureLogged ? Level.DEBUG : Level.WARNING;
         readFailureLogged = true;
