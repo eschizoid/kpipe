@@ -132,13 +132,15 @@ batch flush. At the high watermark (default 10,000) it pauses all assigned parti
 7,000) it resumes, and the gap between the two prevents oscillation. A paused consumer **keeps polling**: paused
 partitions fetch nothing, but the poll keeps the consumer's group membership alive (no `max.poll.interval.ms` eviction).
 
-The count is the same in every processing mode, and only the consumer's own work brings it down, so a pause always ends.
-`SEQUENTIAL` finishes each poll's records before it polls again, so without a batch sink it never reaches the watermark;
-it falls behind in the topic instead, which shows up as lag. Lag never pauses a consumer.
+The count is the same in every processing mode, and only the consumer's own work brings it down, so a pause ends as that
+work finishes. It lasts as long as more records than the low watermark are stuck in your own code, so give sinks and
+operators timeouts. `SEQUENTIAL` finishes each poll's records before it polls again, so without a batch sink it never
+reaches the watermark; it falls behind in the topic instead, which shows up as lag. Lag never pauses a consumer.
 
-When only buffered records are left holding a pause, KPipe flushes them, because a paused consumer cannot fetch the
-records that would fill the batch. A `BatchPolicy` with a `maxSize` above the high watermark therefore gets batches of
-about the high watermark; raise the watermark to get larger ones.
+When the records still being processed are at or below the low watermark and buffered ones keep the count above it,
+KPipe flushes the buffers, because a paused consumer cannot fetch the records that would fill the batch. A `BatchPolicy`
+with a `maxSize` above the high watermark therefore gets batches of at most the high watermark plus one poll's records;
+raise the watermark to get larger ones.
 
 During a backpressure hold the consumer parks for up to the poll timeout and then polls with a zero timeout; a
 completion that drains in-flight work to the low watermark ends the park early. A manual pause and a circuit-breaker

@@ -251,8 +251,13 @@ final class ConsumerHealthController {
     return heldByBackpressure() && backpressure.check(true) == BackpressureController.Action.RESUME;
   }
 
-  boolean backpressureEnabled() {
-    return backpressure != null;
+  /// Whether a backpressure hold would end if `inFlight` records were left in flight.
+  ///
+  /// @param inFlight a number of records in flight
+  /// @return `true` when backpressure holds the pause and `inFlight` is at or below the low
+  /// watermark
+  boolean backpressureWouldEndAt(final long inFlight) {
+    return heldByBackpressure() && inFlight <= backpressure.lowWatermark();
   }
 
   // ─────────────────────────── Circuit breaker API ──────────────────────────

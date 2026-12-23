@@ -15,8 +15,8 @@ import org.junit.jupiter.api.Test;
 
 /// Race-on-throw correctness tests for [ParallelDispatcher].
 ///
-/// The dispatcher owns the in-flight counter that the parallel-mode in-flight backpressure
-/// strategy reads through `KPipeConsumer.inFlight()`. The counter is the single source
+/// The dispatcher owns the in-flight counter that backpressure reads through
+/// `KPipeConsumer.inFlight()`. The counter is the single source
 /// of truth for the high/low watermark, so a leaked or double-counted in-flight on the throw
 /// path translates directly into either pause-forever (the watermark latches high and the
 /// consumer stays paused, fetching nothing) or pause-never (the count underflows and
@@ -208,7 +208,7 @@ class ParallelDispatcherRaceTest {
   @Test
   void inFlightCountNeverGoesNegativeUnderConcurrentThrows() throws InterruptedException {
     // A double-decrement on the throw path would drive the counter negative under load,
-    // which would make the in-flight strategy under-report and stop engaging backpressure.
+    // which would make the in-flight count under-report and stop engaging backpressure.
     // Sample the counter from a watcher thread while throwing records churn through, and
     // assert it never dips below zero and settles at exactly zero.
     final var rejectCount = new AtomicInteger(0);

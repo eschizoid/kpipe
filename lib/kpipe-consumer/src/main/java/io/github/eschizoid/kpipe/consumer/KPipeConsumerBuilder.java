@@ -144,7 +144,8 @@ public final class KPipeConsumerBuilder {
   /// `withPipeline` / `withPipelines` for the SAME topic — the disjoint-topics check fires in
   /// [#build]. Every processing mode is supported. Buffered records count toward backpressure, so
   /// a slow sink cannot let the buffer grow unbounded, and a pause that only buffered records are
-  /// holding flushes them, so a batch never grows past the high watermark.
+  /// holding flushes them, so a batch never grows past the high watermark plus
+  /// one poll's records.
   ///
   /// Retry interplay: [#withRetry] covers each record's deserialize + operator step before it
   /// is buffered — a transiently failing operator gets the configured attempts, and only

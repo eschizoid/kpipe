@@ -59,8 +59,9 @@ inheritable-thread-local cost on a thread-per-record consumer. New per-record st
 `BackpressureController` decides from one signal in every processing mode: records in flight, buffered batch records
 included, with high/low watermarks to prevent thrashing. The rule behind it is that a pause may only wait for work the
 consumer holds itself. Never pause on consumer lag: a paused consumer fetches nothing, so its lag cannot fall and the
-pause never ends. When only buffered records hold a pause, `KPipeConsumer.flushBatchesHoldingBackpressure` flushes them,
-because a paused consumer cannot fetch the records that would fill the batch.
+pause never ends. When buffered records are what keeps the count above the low watermark,
+`KPipeConsumer.flushBatchesHoldingBackpressure` flushes them, because a paused consumer cannot fetch the records that
+would fill the batch.
 
 ## §7 Pipeline builder
 
@@ -372,17 +373,18 @@ deliberately escape-hatch-only.
   `OffsetOrderingPropertyTest`'s full-shuffle property covers the any-order half — being single-threaded is what makes
   it the right instrument there, not a disqualification.
 
-  The age tick adds a second dimension: the scheduler is a **single** thread shared by every topic's tick and by the
-  circuit-breaker probe, so an age-triggered flush that blocks also delays age flushes on every other topic and the
-  breaker's OPEN → `HALF_OPEN` transition. Size-triggered flushes run wherever the dispatcher placed the record — a
-  worker virtual thread under PARALLEL and KEY_ORDERED, but the **consumer thread itself under SEQUENTIAL**, where a
-  blocking sink stalls the poll loop and risks `max.poll.interval.ms` eviction, the same end state the paused loop keeps
-  polling to avoid. One-flush-at-a-time per route is a **guarantee**, not an accident of lock placement: `BatchSink`'s
-  javadoc tells implementers their sink need not be thread-safe, so relaxing it would silently break any sink holding
-  per-instance state. `BatchPipelineWrapperConcurrencyTest.flushesForOneRouteNeverOverlap` asserts it — moving
-  `sink.apply` outside the lock fails that test with the observed concurrency. Only the sink runs under the lock; the
-  per-record outcome dispatch does not. Constructed in the consumer ctor, started in `start()`, drained in `close()` —
-  and the drain also waits on a dispatch the age tick started, which the flush lock alone does not cover.
+  The age tick adds a second dimension: the scheduler is a **single** thread shared by every topic's tick, by the
+  flushes backpressure asks for and by the circuit-breaker probe, so a flush there that blocks also delays age flushes
+  on every other topic and the breaker's OPEN → `HALF_OPEN` transition. Size-triggered flushes run wherever the
+  dispatcher placed the record — a worker virtual thread under PARALLEL and KEY_ORDERED, but the **consumer thread
+  itself under SEQUENTIAL**, where a blocking sink stalls the poll loop and risks `max.poll.interval.ms` eviction, the
+  same end state the paused loop keeps polling to avoid. One-flush-at-a-time per route is a **guarantee**, not an
+  accident of lock placement: `BatchSink`'s javadoc tells implementers their sink need not be thread-safe, so relaxing
+  it would silently break any sink holding per-instance state.
+  `BatchPipelineWrapperConcurrencyTest.flushesForOneRouteNeverOverlap` asserts it — moving `sink.apply` outside the lock
+  fails that test with the observed concurrency. Only the sink runs under the lock; the per-record outcome dispatch does
+  not. Constructed in the consumer ctor, started in `start()`, drained in `close()` — and the drain also waits on a
+  dispatch the scheduler started, which the flush lock alone does not cover.
 
 - **Backpressure participation in parallel mode.** `inFlightCount` is decremented as soon as `processRecord` returns —
   for batch paths that's "the record was buffered," which would make buffered records invisible to the in-flight
@@ -495,8 +497,8 @@ dispatcher invokes it through the `onComplete` argument to `dispatch()`, and eac
 `BatchCallbacks.onBufferReleased()` after a flush lowers its buffered count, because a batch route's records finish as
 soon as they are buffered. This keeps the dispatcher mode-agnostic about the consumer's internal state. During an
 in-flight backpressure hold the consumer parks for up to one poll timeout instead of running a paused poll, and the
-unpark ends that park once the load reaches the low watermark. The park is bounded, so the unpark sets resume latency;
-it is not a liveness invariant.
+unpark ends that park once the load reaches the low watermark, or once flushing the batch buffers would bring it there.
+The park is bounded, so the unpark sets resume latency; it is not a liveness invariant.
 
 **Migration (§16 delete + migrate).** `withSequentialProcessing(boolean)` deleted from both `KPipeConsumerBuilder` and
 the fluent `Stream` facade. Callers migrate to `withProcessingMode(ProcessingMode.SEQUENTIAL)` /

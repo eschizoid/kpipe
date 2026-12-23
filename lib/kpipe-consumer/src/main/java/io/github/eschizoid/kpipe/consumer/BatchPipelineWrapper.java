@@ -39,9 +39,9 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 /// `oldestEnqueueNanos` timestamp and the `bufferedCount` stay coherent.
 ///
 /// **Backpressure participation.** The wrapper exposes a [#bufferedCount] gauge that the owning
-/// consumer adds to its in-flight count when the in-flight backpressure strategy is active.
-/// Without that addition, buffered records would be invisible to the watermark check in parallel
-/// mode — a slow batch sink could let the buffer grow unbounded while the consumer kept polling.
+/// consumer adds to its in-flight count. Without that addition, buffered records would be invisible
+/// to the watermark check — a slow batch sink could let the buffer grow unbounded while the
+/// consumer kept polling.
 /// `bufferedCount` increments on each [#enqueue] call and decrements after every flush by the
 /// snapshot size.
 ///
@@ -103,6 +103,9 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
   /// Set while a flush asked for by [#requestFlush] is queued or running, so repeated requests do
   /// not pile up behind a slow sink.
   private final AtomicBoolean flushRequested = new AtomicBoolean(false);
+  /// The buffer's size, written under [#lock] and read without it. Unlike [#bufferedCount] it
+  /// leaves out records a flush has already taken, which another flush could not release.
+  private volatile int waiting;
   private long oldestEnqueueNanos;
   private ScheduledFuture<?> tickFuture;
 
@@ -148,9 +151,9 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
   /// (`pipeline.process(...)`) and only enqueue the `Passed` value; filtered records skip
   /// enqueueing entirely.
   ///
-  /// `bufferedCount` is incremented before the lock is released so the in-flight backpressure
-  /// strategy observes the new buffered record on its next check. The matching decrement happens
-  /// in [#flushLocked] after the user sink returns.
+  /// `bufferedCount` is incremented before the lock is released so backpressure observes the
+  /// new buffered record on its next check. The matching decrement happens in [#flushLocked] after
+  /// the user sink returns.
   void enqueue(
     final ConsumerRecord<byte[], byte[]> record,
     final T value,
@@ -163,6 +166,7 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
     try {
       if (buffer.isEmpty()) oldestEnqueueNanos = System.nanoTime();
       buffer.add(new Entry<>(record, value, context, retries, span));
+      waiting = buffer.size();
       bufferedCount.incrementAndGet();
       if (buffer.size() >= policy.maxSize()) dispatch = flushLocked();
     } finally {
@@ -172,17 +176,23 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
   }
 
   /// Returns the current count of records buffered in this wrapper across both completed and
-  /// pending flushes. Used by [KPipeConsumer]'s in-flight backpressure strategy to include
-  /// buffered records in the watermark check.
+  /// pending flushes. Used by [KPipeConsumer] to include buffered records in the watermark
+  /// check.
   long bufferedCount() {
     return bufferedCount.get();
   }
 
+  /// Whether [#requestFlush] would start a flush: records are waiting in the buffer, and no
+  /// requested flush is queued or running.
+  boolean flushable() {
+    return waiting > 0 && !flushRequested.get();
+  }
+
   /// Flushes the buffer on the scheduler's thread, whatever its size and age. Returns at once: the
   /// caller is the consumer thread, which has to keep polling while the sink runs. Does nothing
-  /// when the buffer is empty or a requested flush has not finished.
+  /// unless the buffer is [#flushable].
   void requestFlush() {
-    if (bufferedCount.get() == 0 || !flushRequested.compareAndSet(false, true)) return;
+    if (waiting == 0 || !flushRequested.compareAndSet(false, true)) return;
     try {
       scheduler.execute(this::runRequestedFlush);
     } catch (final RejectedExecutionException e) {
@@ -199,6 +209,8 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
       throw t;
     } finally {
       flushRequested.set(false);
+      // Records buffered while this flush ran can be flushed only from here on.
+      notifyReleased();
     }
   }
 
@@ -282,6 +294,7 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
       contexts.add(entry.context());
     }
     buffer.clear();
+    waiting = 0;
 
     final Runnable dispatch;
     try {
@@ -310,11 +323,17 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
   /// worker or cancel the age tick on the scheduler.
   private void releaseBuffer() {
     try {
+      notifyReleased();
+    } finally {
+      dispatchFinished();
+    }
+  }
+
+  private void notifyReleased() {
+    try {
       callbacks.onBufferReleased();
     } catch (final RuntimeException e) {
       LOGGER.log(Level.WARNING, "onBufferReleased threw after a flush of topic " + topic, e);
-    } finally {
-      dispatchFinished();
     }
   }
 
@@ -340,10 +359,9 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
   }
 
   /// Blocks until no dispatch is running. Only `close()` calls this, and only after running its own
-  /// flush, so what it waits for is a dispatch started by the age tick — `tickFuture.cancel(false)`
-  /// does not stop a tick already in progress, and the tick releases the flush lock before running
-  /// its dispatch, so the lock alone no longer holds `close()` back the way it did when the
-  /// dispatch ran inside it.
+  /// flush, so what it waits for is a dispatch started by the age tick or by [#requestFlush].
+  /// Neither is stopped by `close()` once it runs, and both release the flush lock before running
+  /// their dispatch, so the lock alone does not hold `close()` back.
   ///
   /// The wait is unbounded, which is what it was before the dispatch moved out of the lock: back
   /// then `close()` blocked on `lock.lock()` for as long as the dispatch took. It is interruptible

@@ -431,7 +431,8 @@ public interface Stream<T> {
   /// to switch to per-partition or per-key ordering. Buffered records count
   /// toward backpressure, so a slow sink cannot let the buffer grow unbounded, and a pause that
   /// only buffered records are holding flushes them, so a batch never grows past the high
-  /// watermark. For multi-topic batch consumers, use the [KPipe#multi] builder.
+  /// watermark plus one poll's records. For multi-topic batch consumers, use the [KPipe#multi]
+  /// builder.
   ///
   /// @param sink the batch sink invoked on each flush (must not be null)
   /// @param policy the size/age flush thresholds (must not be null)

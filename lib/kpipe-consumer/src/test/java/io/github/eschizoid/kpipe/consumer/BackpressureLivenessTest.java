@@ -12,6 +12,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.MockConsumer;
@@ -88,6 +91,89 @@ class BackpressureLivenessTest {
       assertTrue(consumer.metrics().records().processed() > backlog - high);
       batches.forEach(size -> assertTrue(size < high + poll, () -> "batch of " + size));
       assertEquals(0L, consumer.metrics().records().failed());
+    }
+  }
+
+  /// One record that never finishes keeps its place in flight and nothing more: the buffers are
+  /// flushed around it.
+  @ParameterizedTest
+  @EnumSource(value = ProcessingMode.class, names = { "PARALLEL", "KEY_ORDERED" })
+  void aStuckRecordDoesNotKeepTheBuffersFromFlushing(final ProcessingMode mode) throws Exception {
+    final var backlog = 400;
+    final var high = 50;
+    final var release = new CountDownLatch(1);
+    final var first = new AtomicBoolean(true);
+    try (
+      final var consumer = KPipeConsumer.builder()
+        .withProperties(props())
+        .withBatchPipeline(
+          TOPIC,
+          TestPipelines.sideEffect(value -> {
+            if (first.getAndSet(false)) await(release);
+            return value;
+          }),
+          BatchSink.ofVoid(_ -> {}),
+          new BatchPolicy(10 * backlog, Duration.ofHours(1))
+        )
+        .withProcessingMode(mode)
+        .withBackpressure(high, 25)
+        .withPollTimeout(Duration.ofMillis(5))
+        .withConsumer(() -> seeded(backlog, 10))
+        .build()
+    ) {
+      try {
+        consumer.start();
+        TestAwaits.pollUntil(
+          () -> consumer.metrics().records().processed() > backlog - high,
+          Duration.ofSeconds(30),
+          "the backlog flushed around the stuck record"
+        );
+      } finally {
+        release.countDown();
+      }
+    }
+  }
+
+  /// The records are still being processed when the pause starts, so the flush becomes possible
+  /// only when a worker finishes. That worker wakes the poll loop: waiting out the poll timeout at
+  /// each pause would take longer than this test allows.
+  @ParameterizedTest
+  @EnumSource(value = ProcessingMode.class, names = { "PARALLEL", "KEY_ORDERED" })
+  void theLastWorkerToFinishWakesThePollLoopToFlush(final ProcessingMode mode) throws Exception {
+    final var backlog = 400;
+    final var high = 50;
+    try (
+      final var consumer = KPipeConsumer.builder()
+        .withProperties(props())
+        .withBatchPipeline(
+          TOPIC,
+          TestPipelines.sideEffect(value -> {
+            LockSupport.parkNanos(Duration.ofMillis(5).toNanos());
+            return value;
+          }),
+          BatchSink.ofVoid(_ -> {}),
+          new BatchPolicy(10 * backlog, Duration.ofHours(1))
+        )
+        .withProcessingMode(mode)
+        .withBackpressure(high, 5)
+        .withPollTimeout(Duration.ofSeconds(20))
+        .withConsumer(() -> seeded(backlog, 50))
+        .build()
+    ) {
+      consumer.start();
+      TestAwaits.pollUntil(
+        () -> consumer.metrics().records().processed() > backlog - high,
+        Duration.ofSeconds(15),
+        "the backlog flushed without waiting out a poll timeout"
+      );
+    }
+  }
+
+  private static void await(final CountDownLatch latch) {
+    try {
+      latch.await();
+    } catch (final InterruptedException e) {
+      Thread.currentThread().interrupt();
     }
   }
 
