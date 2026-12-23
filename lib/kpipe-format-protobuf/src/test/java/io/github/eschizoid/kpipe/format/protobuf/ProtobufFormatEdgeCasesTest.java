@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.DescriptorProtos;
 import com.google.protobuf.Descriptors;
 import com.google.protobuf.DynamicMessage;
@@ -136,6 +138,39 @@ class ProtobufFormatEdgeCasesTest {
 
     assertArrayEquals(new byte[0], bytes, "an all-default proto3 message encodes to zero bytes");
     assertNull(format.deserialize(bytes));
+  }
+
+  /// The parser's own recursion limit rejects a message nested this deep before its recursion can
+  /// exhaust the stack.
+  @Test
+  void deeplyNestedMessageThrows() throws Exception {
+    final var child = DescriptorProtos.FieldDescriptorProto.newBuilder()
+      .setName("child")
+      .setNumber(1)
+      .setType(DescriptorProtos.FieldDescriptorProto.Type.TYPE_MESSAGE)
+      .setTypeName(".test.Node")
+      .build();
+    final var fileProto = DescriptorProtos.FileDescriptorProto.newBuilder()
+      .setName("node.proto")
+      .setPackage("test")
+      .setSyntax("proto3")
+      .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("Node").addField(child))
+      .build();
+    final var node = Descriptors.FileDescriptor.buildFrom(
+      fileProto,
+      new Descriptors.FileDescriptor[0]
+    ).findMessageTypeByName("Node");
+    var nested = DynamicMessage.getDefaultInstance(node).toByteString();
+    for (int level = 0; level < 5_000; level++) {
+      final var out = ByteString.newOutput();
+      final var coded = CodedOutputStream.newInstance(out);
+      coded.writeBytes(1, nested);
+      coded.flush();
+      nested = out.toByteString();
+    }
+    final var bytes = nested.toByteArray();
+
+    assertThrows(MalformedRecordException.class, () -> new ProtobufFormat(node).deserialize(bytes));
   }
 
   private static Descriptors.Descriptor buildTestDescriptor() throws Descriptors.DescriptorValidationException {

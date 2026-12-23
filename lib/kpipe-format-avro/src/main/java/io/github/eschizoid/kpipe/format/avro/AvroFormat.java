@@ -162,12 +162,11 @@ public final class AvroFormat implements MessageFormat<GenericRecord> {
     final var decoder = DecoderFactory.get().binaryDecoder(data, null);
     try {
       return reader.read(null, decoder);
-    } catch (final IOException | RuntimeException e) {
-      // RuntimeException is caught alongside IOException because malformed bytes surface as Avro's
-      // own AvroRuntimeException (e.g. "Malformed data. Length is negative"), not IOException — so
-      // the common bad-payload case would otherwise escape with a bare, context-free message. The
-      // original cause is always attached, so a genuine programming error (e.g. an NPE) is still
-      // visible in the cause chain rather than swallowed.
+    } catch (final IOException | RuntimeException | StackOverflowError e) {
+      // Malformed bytes surface as Avro's own AvroRuntimeException (e.g. "Malformed data. Length
+      // is negative"), not IOException. A recursive schema lets the bytes choose the reader's
+      // recursion depth, so a StackOverflowError here is also about the bytes. The cause is always
+      // attached, so a programming error (e.g. an NPE) stays visible in the cause chain.
       throw new MalformedRecordException(
         "AvroFormat.deserialize failed in static mode on " +
           data.length +
@@ -197,12 +196,10 @@ public final class AvroFormat implements MessageFormat<GenericRecord> {
     );
     try {
       return reader.read(null, decoder);
-    } catch (final IOException | RuntimeException e) {
-      // RuntimeException is caught alongside IOException to match the static path: a malformed
-      // payload under a valid envelope surfaces as Avro's own AvroRuntimeException, not
-      // IOException,
-      // so the production SR path would otherwise debug worse than the static path (context-free
-      // escape). The original cause is always attached.
+    } catch (final IOException | RuntimeException | StackOverflowError e) {
+      // The same failures as the static path: Avro's AvroRuntimeException for malformed bytes, and
+      // a StackOverflowError when a recursive schema is fed deeply nested bytes. The cause is
+      // always attached.
       throw new MalformedRecordException(
         "Failed to decode Avro record under Confluent wire envelope (schema id " +
           schemaId +

@@ -62,8 +62,6 @@ class JsonFormatEdgeCasesTest {
     assertDecodeFailure(unbalanced);
   }
 
-  /// Asserts the input fails as the format's own decode error: a [MalformedRecordException] whose
-  /// message carries the `JsonFormat.deserialize failed` prefix.
   /// fastjson2 throws `ArrayIndexOutOfBoundsException`, not `JSONException`, on a truncated UTF-8
   /// sequence; it is still bad bytes.
   @Test
@@ -71,6 +69,17 @@ class JsonFormatEdgeCasesTest {
     assertDecodeFailure(new byte[] { (byte) 0xee, (byte) 0x82 });
   }
 
+  /// The parser's own nesting limit rejects the document before its recursion can exhaust the
+  /// stack.
+  @Test
+  void deeplyNestedArraysThrow() {
+    final var depth = 200_000;
+    final var nested = "{\"a\":" + "[".repeat(depth) + "]".repeat(depth) + "}";
+    assertDecodeFailure(nested.getBytes(StandardCharsets.UTF_8));
+  }
+
+  /// Asserts the input fails as the format's own decode error: a [MalformedRecordException] whose
+  /// message carries the `JsonFormat.deserialize failed` prefix.
   private static void assertDecodeFailure(final byte[] data) {
     final var ex = assertThrows(MalformedRecordException.class, () -> JsonFormat.INSTANCE.deserialize(data));
     assertTrue(
