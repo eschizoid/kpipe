@@ -5,6 +5,7 @@ import com.alibaba.fastjson2.JSONException;
 import com.alibaba.fastjson2.JSONFactory;
 import io.github.eschizoid.kpipe.pipeline.MalformedRecordException;
 import io.github.eschizoid.kpipe.pipeline.MessageFormat;
+import io.github.eschizoid.kpipe.pipeline.NonRetryableException;
 import io.github.eschizoid.kpipe.pipeline.WireDiagnostics;
 import java.util.Map;
 
@@ -55,6 +56,13 @@ public final class JsonFormat implements MessageFormat<Map<String, Object>> {
       return JSON.toJSONBytes(data);
     } catch (final JSONException e) {
       throw new RuntimeException("JsonFormat.serialize failed for map with " + data.size() + " entries", e);
+    } catch (final StackOverflowError e) {
+      // The writer recurses once per level of the map, so the map decides the depth. The same map
+      // overflows on every attempt.
+      throw new NonRetryableException(
+        "JsonFormat.serialize failed for map with " + data.size() + " entries: nested too deeply to encode",
+        e
+      );
     }
   }
 
@@ -69,9 +77,10 @@ public final class JsonFormat implements MessageFormat<Map<String, Object>> {
     if (data == null || data.length == 0) return null;
     try {
       return JSON.parseObject(data);
-    } catch (final RuntimeException e) {
+    } catch (final RuntimeException | StackOverflowError e) {
       // fastjson2 reads only the array, so any failure here is about the bytes: a JSONException
-      // for bad syntax, and an ArrayIndexOutOfBoundsException for a truncated UTF-8 sequence.
+      // for bad syntax, an ArrayIndexOutOfBoundsException for a truncated UTF-8 sequence, and a
+      // StackOverflowError when nesting below the parser's own limit still exhausts a small stack.
       throw new MalformedRecordException(
         "JsonFormat.deserialize failed on " +
           data.length +

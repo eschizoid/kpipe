@@ -3,6 +3,7 @@ package io.github.eschizoid.kpipe.format.avro;
 import io.github.eschizoid.kpipe.pipeline.ConfluentEnvelope;
 import io.github.eschizoid.kpipe.pipeline.MalformedRecordException;
 import io.github.eschizoid.kpipe.pipeline.MessageFormat;
+import io.github.eschizoid.kpipe.pipeline.NonRetryableException;
 import io.github.eschizoid.kpipe.pipeline.SchemaResolver;
 import io.github.eschizoid.kpipe.pipeline.WireDiagnostics;
 import java.io.ByteArrayOutputStream;
@@ -137,6 +138,15 @@ public final class AvroFormat implements MessageFormat<GenericRecord> {
     } catch (final IOException e) {
       throw new RuntimeException(
         "AvroFormat.serialize failed for record with schema " + data.getSchema().getFullName(),
+        e
+      );
+    } catch (final StackOverflowError e) {
+      // The writer recurses once per level of the record, so the record decides the depth. The
+      // same record overflows on every attempt.
+      throw new NonRetryableException(
+        "AvroFormat.serialize failed for record with schema " +
+          data.getSchema().getFullName() +
+          ": nested too deeply to encode",
         e
       );
     }
