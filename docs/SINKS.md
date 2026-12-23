@@ -121,8 +121,9 @@ directly and return a `BatchResult` with the succeeded/failed indexes; only the 
 
 Semantics:
 
-- **All processing modes.** Sequential and parallel both work; in parallel mode the buffer counts toward the in-flight
-  backpressure metric, so a slow batch destination cannot grow the buffer unbounded.
+- **All processing modes.** The buffer counts toward backpressure, so a slow batch destination cannot grow it unbounded.
+  A batch also never grows much past the high watermark (10,000 by default): when only buffered records hold a pause,
+  KPipe flushes them. Raise the watermark with `withBackpressure(high, low)` for larger batches.
 - **Multi-topic.** Each `KPipe.multi(...)` route can choose `.toBatch(...)` independently.
 - **Coverage contract enforced.** A `BatchResult` that does not account for every position `[0, batchSize)` is treated
   as a contract violation: the unaccounted records are routed to the DLQ rather than silently marked processed.

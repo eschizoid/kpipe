@@ -12,7 +12,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
-import org.apache.kafka.clients.consumer.Consumer;
 
 /// Host-level health controller. Composes pause arbitration, backpressure watermarks, and
 /// circuit-breaker orchestration behind a single façade.
@@ -33,8 +32,8 @@ import org.apache.kafka.clients.consumer.Consumer;
 ///     boolean so the caller can decide whether to wake the consumer thread.
 ///   * [#recordOutcome] for per-record success/failure; drives the CB state machine and fires the
 ///     pause callbacks itself when CB transitions cross.
-///   * [#tickBackpressure] runs after each record (or each poll, sequential mode); drives the BP
-///     bitmask and fires the pause callbacks.
+///   * [#tickBackpressure] runs on every pass of the poll loop; drives the BP bitmask and fires the
+///     pause callbacks.
 ///   * [#shutdown] cancels any pending probe timer on consumer close.
 final class ConsumerHealthController {
 
@@ -175,22 +174,18 @@ final class ConsumerHealthController {
 
   // ─────────────────────────── Backpressure API ─────────────────────────────
 
-  /// Runs the backpressure decision against the current metric and dispatches the resulting action.
+  /// Runs the backpressure decision against the records in flight and dispatches the result.
   /// On PAUSE it records the pause start and fires `onBackpressurePause` and, when backpressure is
   /// the first holder, `onPause`. On RESUME it fires `onBackpressureRelease` and, when backpressure
   /// was the last holder, `onResume`.
-  ///
-  /// @param kafkaConsumer the Kafka consumer whose metric is read by the configured strategy
-  void tickBackpressure(final Consumer<?, ?> kafkaConsumer) {
+  void tickBackpressure() {
     if (backpressure == null) return;
-    switch (backpressure.check(kafkaConsumer, isPaused())) {
+    switch (backpressure.check(isPaused())) {
       case PAUSE -> {
-        final long value = backpressure.getMetric(kafkaConsumer);
         LOGGER.log(
           Level.WARNING,
-          "Backpressure triggered: pausing consumer ({0}={1})",
-          backpressure.getMetricName(),
-          value
+          "Backpressure triggered: pausing consumer (in-flight={0})",
+          backpressure.inFlight().getAsLong()
         );
         metricsObserver.onBackpressurePause();
         backpressurePauseStartNanos = System.nanoTime();
@@ -210,17 +205,7 @@ final class ConsumerHealthController {
         // re-check. The mutually blind interleaving, where both reads precede both writes, is a
         // cycle in any interleaving, so no test can produce it without a tool that models
         // reordering.
-        //
-        // Gated to the in-flight strategy: the lag metric only moves when the consumer thread
-        // itself advances positions, so it cannot drop concurrently inside this window (there
-        // is no race to close), and re-checking it would issue a second `endOffsets` broker
-        // round-trip on every pause edge.
-        if (
-          BackpressureController.IN_FLIGHT_METRIC_NAME.equals(backpressure.getMetricName()) &&
-          backpressure.check(kafkaConsumer, true) == BackpressureController.Action.RESUME
-        ) {
-          releaseBackpressure();
-        }
+        if (backpressure.check(true) == BackpressureController.Action.RESUME) releaseBackpressure();
       }
       case RESUME -> {
         // Only release when backpressure actually holds the pause. `check` answers RESUME for
@@ -254,26 +239,16 @@ final class ConsumerHealthController {
     }
   }
 
-  /// Whether backpressure holds the pause on the in-flight strategy. Only then can a record
-  /// completion on another thread move the metric that decides the release.
-  boolean heldByInFlightBackpressure() {
-    return (
-      backpressure != null &&
-      BackpressureController.IN_FLIGHT_METRIC_NAME.equals(backpressure.getMetricName()) &&
-      isHeldBy(PauseSource.BACKPRESSURE)
-    );
+  /// Whether backpressure holds the pause.
+  boolean heldByBackpressure() {
+    return backpressure != null && isHeldBy(PauseSource.BACKPRESSURE);
   }
 
-  /// Whether an in-flight backpressure hold has drained to the low watermark, so the next
-  /// [#tickBackpressure] releases it. Safe on any thread: the in-flight strategy reads a counter
-  /// and never touches the Kafka consumer. The lag strategy is excluded because its metric is a
-  /// broker round trip that only the consumer thread may make.
-  boolean inFlightBackpressureDrained() {
-    return heldByInFlightBackpressure() && backpressure.getMetric(null) <= backpressure.lowWatermark();
-  }
-
-  String backpressureMetricName() {
-    return backpressure != null ? backpressure.getMetricName() : "none";
+  /// Whether a backpressure hold has drained to the low watermark, so the next
+  /// [#tickBackpressure] releases it. Safe on any thread: it reads counters and never touches the
+  /// Kafka consumer.
+  boolean backpressureDrained() {
+    return heldByBackpressure() && backpressure.check(true) == BackpressureController.Action.RESUME;
   }
 
   boolean backpressureEnabled() {

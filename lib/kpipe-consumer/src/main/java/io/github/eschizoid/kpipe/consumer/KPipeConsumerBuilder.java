@@ -142,9 +142,9 @@ public final class KPipeConsumerBuilder {
   /// May be called multiple times to register batch routes for different topics on the same
   /// consumer (heterogeneous multi-topic batch consumption). Cannot be combined with
   /// `withPipeline` / `withPipelines` for the SAME topic — the disjoint-topics check fires in
-  /// [#build]. Both sequential and parallel processing are supported. Under parallel mode,
-  /// buffered records participate in the in-flight backpressure metric so a slow sink cannot
-  /// let the buffer grow unbounded.
+  /// [#build]. Every processing mode is supported. Buffered records count toward backpressure, so
+  /// a slow sink cannot let the buffer grow unbounded, and a pause that only buffered records are
+  /// holding flushes them, so a batch never grows past the high watermark.
   ///
   /// Retry interplay: [#withRetry] covers each record's deserialize + operator step before it
   /// is buffered — a transiently failing operator gets the configured attempts, and only
@@ -239,12 +239,10 @@ public final class KPipeConsumerBuilder {
 
   /// Selects the processing mode. See [ProcessingMode] for semantics.
   ///
-  /// - `SEQUENTIAL`: one record at a time per partition, in offset order. Lag-based
-  ///   backpressure.
-  /// - `PARALLEL` (default): virtual thread per record, no ordering. In-flight-based
-  ///   backpressure.
+  /// - `SEQUENTIAL`: one record at a time per partition, in offset order.
+  /// - `PARALLEL` (default): virtual thread per record, no ordering.
   /// - `KEY_ORDERED`: per-key serial processing with a distinct-key cap (default 10,000, see
-  ///   [#withKeyOrderedMaxKeys]). In-flight-based backpressure.
+  ///   [#withKeyOrderedMaxKeys]).
   ///
   /// @param mode The processing mode (must be non-null)
   /// @return This builder instance for method chaining
@@ -656,15 +654,8 @@ public final class KPipeConsumerBuilder {
     disableAutoCommit(kafkaProps);
     forceByteArrayKeyDeserializer(kafkaProps);
     final var processingMode = settings.processingMode();
-    final var explicitlySet = settings.explicitlySet();
-    if (explicitlySet.contains(ConsumerSettings.Setting.BACKPRESSURE) && processingMode == ProcessingMode.SEQUENTIAL) {
-      LOGGER.log(
-        System.Logger.Level.INFO,
-        "Sequential processing enabled with backpressure: switching to lag-based monitoring."
-      );
-    }
     if (
-      explicitlySet.contains(ConsumerSettings.Setting.KEY_ORDERED_MAX_KEYS) &&
+      settings.explicitlySet().contains(ConsumerSettings.Setting.KEY_ORDERED_MAX_KEYS) &&
       processingMode != ProcessingMode.KEY_ORDERED
     ) {
       LOGGER.log(

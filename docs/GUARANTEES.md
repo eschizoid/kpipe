@@ -127,19 +127,26 @@ that a batch sink reads through `RecordContext.currentBatch()`. Two rules hold w
 
 ## Backpressure
 
-Enabled by default. When the monitored metric crosses the high watermark (default 10,000), KPipe pauses all assigned
-partitions; when it drops to the low watermark (default 7,000), it resumes — hysteresis prevents oscillation. A paused
-consumer **keeps polling**: paused partitions fetch nothing, but the poll keeps the consumer's group membership alive
-(no `max.poll.interval.ms` eviction) and keeps the pause/resume decision on a fixed cadence. The monitored metric is
-in-flight records for `PARALLEL`/`KEY_ORDERED` and consumer lag for `SEQUENTIAL` (where in-flight is always ≤ 1).
+Enabled by default. KPipe counts the records in flight: being processed, queued behind their key, or buffered for a
+batch flush. At the high watermark (default 10,000) it pauses all assigned partitions; at the low watermark (default
+7,000) it resumes, and the gap between the two prevents oscillation. A paused consumer **keeps polling**: paused
+partitions fetch nothing, but the poll keeps the consumer's group membership alive (no `max.poll.interval.ms` eviction).
 
-During an in-flight hold (`PARALLEL`/`KEY_ORDERED`) the consumer parks for up to the poll timeout and then polls with a
-zero timeout; a completion that drains in-flight work to the low watermark ends the park early. The lag-based pause in
-`SEQUENTIAL`, a manual pause and a circuit-breaker pause keep the blocking poll. With the classic group protocol, a
-zero-timeout poll advances a rebalance one step, where a blocking poll finishes it in one call, so a rebalance that
-starts during an in-flight hold takes one or two extra poll timeouts to complete: roughly 100 to 200 ms at the default
-100 ms poll timeout, estimated from a probe at a 3 s timeout, where a joining member waited about 6.0 s instead of 2.8
-s. The consumer group protocol (`group.protocol=consumer`) runs the rebalance on the broker and is unaffected.
+The count is the same in every processing mode, and only the consumer's own work brings it down, so a pause always ends.
+`SEQUENTIAL` finishes each poll's records before it polls again, so without a batch sink it never reaches the watermark;
+it falls behind in the topic instead, which shows up as lag. Lag never pauses a consumer.
+
+When only buffered records are left holding a pause, KPipe flushes them, because a paused consumer cannot fetch the
+records that would fill the batch. A `BatchPolicy` with a `maxSize` above the high watermark therefore gets batches of
+about the high watermark; raise the watermark to get larger ones.
+
+During a backpressure hold the consumer parks for up to the poll timeout and then polls with a zero timeout; a
+completion that drains in-flight work to the low watermark ends the park early. A manual pause and a circuit-breaker
+pause keep the blocking poll. With the classic group protocol, a zero-timeout poll advances a rebalance one step, where
+a blocking poll finishes it in one call, so a rebalance that starts during a backpressure hold takes one or two extra
+poll timeouts to complete: roughly 100 to 200 ms at the default 100 ms poll timeout, estimated from a probe at a 3 s
+timeout, where a joining member waited about 6.0 s instead of 2.8 s. The consumer group protocol
+(`group.protocol=consumer`) runs the rebalance on the broker and is unaffected.
 
 ## What actually limits scale
 

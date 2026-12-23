@@ -12,9 +12,11 @@ import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 import java.util.TreeMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Condition;
@@ -98,6 +100,9 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
 
   private final ReentrantLock quiesceLock = new ReentrantLock();
   private final Condition dispatchesQuiesced = quiesceLock.newCondition();
+  /// Set while a flush asked for by [#requestFlush] is queued or running, so repeated requests do
+  /// not pile up behind a slow sink.
+  private final AtomicBoolean flushRequested = new AtomicBoolean(false);
   private long oldestEnqueueNanos;
   private ScheduledFuture<?> tickFuture;
 
@@ -171,6 +176,41 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
   /// buffered records in the watermark check.
   long bufferedCount() {
     return bufferedCount.get();
+  }
+
+  /// Flushes the buffer on the scheduler's thread, whatever its size and age. Returns at once: the
+  /// caller is the consumer thread, which has to keep polling while the sink runs. Does nothing
+  /// when the buffer is empty or a requested flush has not finished.
+  void requestFlush() {
+    if (bufferedCount.get() == 0 || !flushRequested.compareAndSet(false, true)) return;
+    try {
+      scheduler.execute(this::runRequestedFlush);
+    } catch (final RejectedExecutionException e) {
+      // The scheduler stops only when the consumer closes, and close() flushes the buffer itself.
+      flushRequested.set(false);
+    }
+  }
+
+  private void runRequestedFlush() {
+    try {
+      flushNow();
+    } catch (final Throwable t) {
+      LOGGER.log(Level.ERROR, "Requested batch flush failed for topic " + topic, t);
+      throw t;
+    } finally {
+      flushRequested.set(false);
+    }
+  }
+
+  private void flushNow() {
+    final Runnable dispatch;
+    lock.lock();
+    try {
+      dispatch = flushLocked();
+    } finally {
+      lock.unlock();
+    }
+    runDispatch(dispatch);
   }
 
   private void tick() {
@@ -539,16 +579,10 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
   @Override
   public void close() {
     if (tickFuture != null) tickFuture.cancel(false);
-    Runnable dispatch = null;
-    lock.lock();
-    try {
-      dispatch = flushLocked();
-    } finally {
-      lock.unlock();
-    }
-    // Both lines matter for the drain. The first runs this flush's own dispatch; the second waits
-    // out any dispatch the age tick started, which the flush lock no longer holds close() back for.
-    runDispatch(dispatch);
+    // Both lines matter for the drain. The first flushes and runs its own dispatch; the second
+    // waits out any dispatch the scheduler started, which the flush lock does not hold close()
+    // back for.
+    flushNow();
     awaitDispatchesQuiesced();
   }
 
