@@ -12,7 +12,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.apache.kafka.clients.consumer.MockConsumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -195,8 +194,7 @@ class ConsumerHealthControllerTest {
   @Test
   void tickBackpressureNoopWhenDisabled() {
     final var health = new ConsumerHealthController(null, null, scheduler, hook, hook);
-    final var consumer = new MockConsumer<byte[], byte[]>("earliest");
-    health.tickBackpressure(consumer);
+    health.tickBackpressure();
     assertEquals(0, hook.pauseCalls);
   }
 
@@ -222,7 +220,7 @@ class ConsumerHealthControllerTest {
     };
 
     final var inflight = new AtomicInteger(0);
-    final var bp = new BackpressureController(10, 3, BackpressureController.inFlightStrategy(inflight::get));
+    final var bp = new BackpressureController(10, 3, inflight::get);
     final var health = new ConsumerHealthController(
       bp,
       null,
@@ -230,47 +228,45 @@ class ConsumerHealthControllerTest {
       pauseOnly,
       ConsumerHealthController.HealthMetricsObserver.NOOP
     );
-    final var consumer = new MockConsumer<byte[], byte[]>("earliest");
 
     inflight.set(15);
-    health.tickBackpressure(consumer);
+    health.tickBackpressure();
     assertEquals(1, pauses.get(), "pause fires through the PauseLifecycleHook alongside a no-op metrics observer");
     assertTrue(health.isPaused());
 
     inflight.set(2);
-    health.tickBackpressure(consumer);
+    health.tickBackpressure();
     assertEquals(1, resumes.get(), "resume fires through the PauseLifecycleHook");
     assertFalse(health.isPaused());
   }
 
   @Test
-  void tickBackpressureDispatchesPauseAndResumeViaInFlightStrategy() {
+  void tickBackpressureDispatchesPauseAndResume() {
     final var inflight = new AtomicInteger(0);
-    final var bp = new BackpressureController(10, 3, BackpressureController.inFlightStrategy(inflight::get));
+    final var bp = new BackpressureController(10, 3, inflight::get);
     final var health = new ConsumerHealthController(bp, null, scheduler, hook, hook);
-    final var consumer = new MockConsumer<byte[], byte[]>("earliest");
 
     // Below high watermark — no action.
     inflight.set(5);
-    health.tickBackpressure(consumer);
+    health.tickBackpressure();
     assertEquals(0, hook.pauseCalls);
 
     // Crosses the high watermark — pause fired.
     inflight.set(15);
-    health.tickBackpressure(consumer);
+    health.tickBackpressure();
     assertEquals(1, hook.pauseCalls);
     assertTrue(health.isPaused());
     assertEquals(1, hook.backpressurePauses);
 
     // Still over the low watermark — no resume.
     inflight.set(8);
-    health.tickBackpressure(consumer);
+    health.tickBackpressure();
     assertEquals(0, hook.resumeCalls);
     assertTrue(health.isPaused());
 
     // Drops at or below the low watermark — resume fires.
     inflight.set(2);
-    health.tickBackpressure(consumer);
+    health.tickBackpressure();
     assertEquals(1, hook.resumeCalls);
     assertFalse(health.isPaused());
   }
@@ -278,9 +274,8 @@ class ConsumerHealthControllerTest {
   @Test
   void tickBackpressureResumesWhenInFlightDrainsInsidePauseWindow() {
     final var inflight = new AtomicInteger(15);
-    final var bp = new BackpressureController(10, 3, BackpressureController.inFlightStrategy(inflight::get));
+    final var bp = new BackpressureController(10, 3, inflight::get);
     final var health = new ConsumerHealthController(bp, null, scheduler, hook, hook);
-    final var consumer = new MockConsumer<byte[], byte[]>("earliest");
     // Simulate every in-flight record completing between the PAUSE decision and the pause bit
     // becoming visible: those completions all read the pause mask before the BACKPRESSURE bit
     // was set, so none of them unparks the consumer thread. Without the post-pause re-check the
@@ -291,7 +286,7 @@ class ConsumerHealthControllerTest {
     // the same tick, so the next pass finds no source holding a pause and no poll runs paused.
     hook.backpressurePauseAction = () -> inflight.set(0);
 
-    health.tickBackpressure(consumer);
+    health.tickBackpressure();
 
     assertFalse(health.isPaused(), "tick must not leave the consumer paused with zero in-flight records");
     assertEquals(1, hook.pauseCalls);
@@ -303,29 +298,20 @@ class ConsumerHealthControllerTest {
   @Test
   void tickBackpressureResumeIgnoredWhenBackpressureDoesNotHoldThePause() {
     final var inflight = new AtomicInteger(0);
-    final var bp = new BackpressureController(10, 3, BackpressureController.inFlightStrategy(inflight::get));
+    final var bp = new BackpressureController(10, 3, inflight::get);
     final var health = new ConsumerHealthController(bp, null, scheduler, hook, hook);
-    final var consumer = new MockConsumer<byte[], byte[]>("earliest");
     // MANUAL holds the pause and backpressure never paused. The metric sits at/below the low
     // watermark, so the raw check() answer is RESUME; releasing here would count a backpressure
     // release with no pause behind it and log a misleading "backpressure resolved" line on every
     // tick.
     health.requestPause(PauseSource.MANUAL);
 
-    health.tickBackpressure(consumer);
+    health.tickBackpressure();
 
     assertTrue(health.isPaused(), "manual pause must survive the tick");
     assertTrue(health.isHeldBy(PauseSource.MANUAL));
     assertEquals(0, hook.resumeCalls, "no resume side effects when backpressure does not hold the pause");
     assertEquals(0, hook.backpressureReleases, "no backpressure release may be counted");
-  }
-
-  @Test
-  void backpressureMetricNameReflectsConfiguredStrategy() {
-    final var bp = new BackpressureController(10, 3, BackpressureController.inFlightStrategy(() -> 0L));
-    final var health = new ConsumerHealthController(bp, null, scheduler, hook, hook);
-    assertEquals("in-flight", health.backpressureMetricName());
-    assertTrue(health.backpressureEnabled());
   }
 
   // ─────────────────────────── Concurrency ──────────────────────────────────

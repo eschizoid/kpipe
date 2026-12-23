@@ -15,8 +15,8 @@ import org.junit.jupiter.api.Test;
 
 /// Race-on-throw correctness tests for [ParallelDispatcher].
 ///
-/// The dispatcher owns the in-flight counter that the parallel-mode in-flight backpressure
-/// strategy reads through `KPipeConsumer.inFlight()`. The counter is the single source
+/// The dispatcher owns the in-flight counter that backpressure reads through
+/// `KPipeConsumer.inFlight()`. The counter is the single source
 /// of truth for the high/low watermark, so a leaked or double-counted in-flight on the throw
 /// path translates directly into either pause-forever (the watermark latches high and the
 /// consumer stays paused, fetching nothing) or pause-never (the count underflows and
@@ -144,8 +144,8 @@ class ParallelDispatcherRaceTest {
 
   @Test
   void backpressureRecoversAfterABurstOfThrows() throws InterruptedException {
-    // The consumer's inFlight() feeds the dispatcher's drainableCount() into the in-flight
-    // backpressure strategy. This test wires a real BackpressureController to the dispatcher's
+    // The consumer's inFlight() feeds the dispatcher's drainableCount() into backpressure. This
+    // test wires a real BackpressureController to the dispatcher's
     // count, the same way the consumer does, and then exercises the pause/resume transition
     // across a burst of records that all throw.
     //
@@ -156,13 +156,7 @@ class ParallelDispatcherRaceTest {
     // burst drains, the count settles at 0 and the controller decides RESUME.
     final var rejectCount = new AtomicInteger(0);
     final var dispatcher = newDispatcher(rejectCount);
-    // Consumer passes null safely here: the in-flight strategy reads the supplier, not the
-    // consumer, so the broker is never queried.
-    final var controller = new BackpressureController(
-      8,
-      4,
-      BackpressureController.inFlightStrategy(dispatcher::drainableCount)
-    );
+    final var controller = new BackpressureController(8, 4, dispatcher::drainableCount);
     final var total = 32;
     final var release = new CountDownLatch(1);
     final var allParked = new CountDownLatch(total);
@@ -191,7 +185,7 @@ class ParallelDispatcherRaceTest {
     // consumer would be told to PAUSE.
     assertEquals(
       BackpressureController.Action.PAUSE,
-      controller.check(null, false),
+      controller.check(false),
       "in-flight count above the high watermark must request a pause"
     );
 
@@ -205,7 +199,7 @@ class ParallelDispatcherRaceTest {
     // burst did not corrupt the count, so the watermark recovers.
     assertEquals(
       BackpressureController.Action.RESUME,
-      controller.check(null, true),
+      controller.check(true),
       "once the throwing burst has drained, a paused consumer must be told to resume"
     );
     dispatcher.close();
@@ -214,7 +208,7 @@ class ParallelDispatcherRaceTest {
   @Test
   void inFlightCountNeverGoesNegativeUnderConcurrentThrows() throws InterruptedException {
     // A double-decrement on the throw path would drive the counter negative under load,
-    // which would make the in-flight strategy under-report and stop engaging backpressure.
+    // which would make the in-flight count under-report and stop engaging backpressure.
     // Sample the counter from a watcher thread while throwing records churn through, and
     // assert it never dips below zero and settles at exactly zero.
     final var rejectCount = new AtomicInteger(0);

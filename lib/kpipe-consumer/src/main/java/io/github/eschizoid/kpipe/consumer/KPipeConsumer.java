@@ -218,11 +218,7 @@ public class KPipeConsumer implements AutoCloseable {
       final var bp = new BackpressureController(
         settings.backpressureHigh(),
         settings.backpressureLow(),
-        null
-      ).withStrategy(
-        this.processingMode == ProcessingMode.SEQUENTIAL
-          ? BackpressureController.lagStrategy()
-          : BackpressureController.inFlightStrategy(this::inFlight)
+        this::inFlight
       );
 
       final var tracer = settings.tracer();
@@ -255,8 +251,7 @@ public class KPipeConsumer implements AutoCloseable {
       if (!settings.explicitlySet().contains(ConsumerSettings.Setting.BACKPRESSURE)) {
         LOGGER.log(
           Level.INFO,
-          "No backpressure configured, using default {0} strategy (high={1}, low={2})",
-          bp.getMetricName(),
+          "No backpressure configured, using the default watermarks (high={0}, low={1})",
           bp.highWatermark(),
           bp.lowWatermark()
         );
@@ -553,7 +548,8 @@ public class KPipeConsumer implements AutoCloseable {
         try {
           while (isRunning()) {
             processCommands();
-            healthController.tickBackpressure(kafkaConsumer);
+            healthController.tickBackpressure();
+            flushBatchesHoldingBackpressure();
             if (!isRunning()) break;
             // Flush whatever arrived during the tick, such as a Close, before the poll.
             processCommands();
@@ -583,15 +579,11 @@ public class KPipeConsumer implements AutoCloseable {
             // that stops polling is evicted after max.poll.interval.ms, triggering a
             // silent rebalance — and bounds each iteration to `pollTimeout`, so the
             // `tickBackpressure` above re-evaluates the pause condition on a fixed
-            // cadence. An indefinite LockSupport.park() here wedged the lag strategy
-            // forever: a parked consumer's positions are frozen while the broker's end
-            // offsets only grow, so lag can only drop through external events (partition
-            // reassignment, retention truncation, manual offset reset) — none of which
-            // produce an unpark. A partition assigned during this poll is paused by
+            // cadence. A partition assigned during this poll is paused by
             // `pausingOnAssign` before it is fetched. Records that arrive while paused
             // anyway have already advanced the position, so dropping them would lose
             // data; they are processed normally.
-            final var records = healthController.heldByInFlightBackpressure()
+            final var records = healthController.heldByBackpressure()
               ? pollAfterBackpressureWait()
               : pollRecords(pollTimeout);
             sampleLag();
@@ -1148,14 +1140,14 @@ public class KPipeConsumer implements AutoCloseable {
 
   /// Runs whenever the in-flight load drops: after every record finishes, and after every batch
   /// flush, on whichever thread did the work. A batch route's records finish as soon as they are
-  /// buffered, so for those the flush is what drains the load. Unparks the consumer thread once an
-  /// in-flight backpressure hold has drained to the low watermark, which ends the wait in
-  /// [#pollAfterBackpressureWait] so the consumer resumes without idling out a poll timeout. Calls
-  /// above the low watermark leave the thread parked, because waking it would only re-check a hold
-  /// that cannot release yet. The unpark is a permit, so one that lands before the consumer thread
+  /// buffered, so for those the flush is what drains the load. Unparks the consumer thread once a
+  /// backpressure hold has drained to the low watermark, or flushing the batches would drain it,
+  /// which ends the wait in [#pollAfterBackpressureWait] without idling out a poll timeout. Other
+  /// calls leave the thread parked, because waking it would only re-check a hold that cannot
+  /// release yet. The unpark is a permit, so one that lands before the consumer thread
   /// parks still ends that park.
   private void wakeIfBackpressureDrained() {
-    if (healthController.inFlightBackpressureDrained()) {
+    if (backpressureNeedsThePollLoop()) {
       final var thread = consumerThread.get();
       if (thread != null) LockSupport.unpark(thread);
     }
@@ -1166,7 +1158,8 @@ public class KPipeConsumer implements AutoCloseable {
   /// A paused `poll(timeout)` cannot be cut short by a record completion: the client waits in its
   /// network selector, which `LockSupport.unpark` does not reach, so the consumer would sit idle
   /// for the whole poll timeout after the in-flight count had already drained. Parking instead
-  /// lets [#wakeIfBackpressureDrained] end the wait the moment the hold can release. The park is
+  /// lets [#wakeIfBackpressureDrained] end the wait the moment the hold can release or its batches
+  /// can be flushed. The park is
   /// still bounded by `pollTimeout`, and the zero-timeout poll after it keeps the group membership
   /// alive and runs any rebalance callbacks.
   ///
@@ -1174,13 +1167,13 @@ public class KPipeConsumer implements AutoCloseable {
   /// poll completes it within one call. A rebalance that starts during the hold therefore takes up
   /// to a few extra poll timeouts to finish while the hold lasts.
   ///
-  /// The drained check before parking pairs with the unpark in [#wakeIfBackpressureDrained]: the
-  /// hold is already published when it runs, so a completion that drains the count after this
+  /// The check before parking pairs with the unpark in [#wakeIfBackpressureDrained]: the
+  /// hold is already published when it runs, so a completion that lowers the count after this
   /// read observes the hold and leaves a permit that ends the park at once.
   ///
   /// @return the records fetched, or `null` when the poll was woken or failed
   private ConsumerRecords<byte[], byte[]> pollAfterBackpressureWait() {
-    if (!healthController.inFlightBackpressureDrained()) LockSupport.parkNanos(pollTimeout.toNanos());
+    if (!backpressureNeedsThePollLoop()) LockSupport.parkNanos(pollTimeout.toNanos());
     return pollRecords(Duration.ZERO);
   }
 
@@ -1196,12 +1189,43 @@ public class KPipeConsumer implements AutoCloseable {
   }
 
   /// Records in flight: handed to the dispatcher and not finished, plus records buffered for a
-  /// batch flush. The one definition of in-flight; metrics, the in-flight backpressure strategy
-  /// and graceful shutdown all read it.
+  /// batch flush. The one definition of in-flight; metrics, backpressure and graceful shutdown all
+  /// read it.
   private long inFlight() {
     var total = dispatcher.drainableCount();
     for (final var wrapper : batchWrappers.values()) total += wrapper.bufferedCount();
     return total;
+  }
+
+  /// Asks for a flush of every batch buffer when buffered records are what holds a backpressure
+  /// pause. A paused consumer fetches nothing, so those buffers may never reach their size
+  /// threshold, and without this the pause would last until `maxAge`. It bounds a batch at the high
+  /// watermark plus one poll's records, whatever its `maxSize`.
+  private void flushBatchesHoldingBackpressure() {
+    if (batchesHoldBackpressure()) batchWrappers.values().forEach(BatchPipelineWrapper::requestFlush);
+  }
+
+  /// Whether flushing the batch buffers now would end a backpressure pause: the records such a
+  /// flush cannot release, those being processed and those another flush has already taken, are at
+  /// or below the low watermark. Waiting for every record to finish instead would let one slow
+  /// record hold the pause, and flushing earlier would send the sink small batches without ending
+  /// it. False while every buffer is empty or has a requested flush running, so the consumer thread
+  /// waits rather than spinning.
+  private boolean batchesHoldBackpressure() {
+    if (batchWrappers.isEmpty() || !healthController.heldByBackpressure()) return false;
+    var heldElsewhere = dispatcher.drainableCount();
+    var flushable = false;
+    for (final var wrapper : batchWrappers.values()) {
+      heldElsewhere += wrapper.bufferedCount() - wrapper.waiting();
+      flushable |= wrapper.flushable();
+    }
+    return flushable && healthController.backpressureWouldEndAt(heldElsewhere);
+  }
+
+  /// Whether the poll loop can do something about a backpressure hold: release it, or flush the
+  /// batches that keep it.
+  private boolean backpressureNeedsThePollLoop() {
+    return healthController.backpressureDrained() || batchesHoldBackpressure();
   }
 
   /// Records each topic's lag at most once per [#LAG_SAMPLE_INTERVAL]. Runs on the consumer

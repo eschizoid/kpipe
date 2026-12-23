@@ -7,12 +7,9 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 /// consumer thread). One record at a time, in offset order per partition. No executor, no
 /// worker pool, no buffering.
 ///
-/// Pairs with [BackpressureController#lagStrategy] in [KPipeConsumer] — when one record runs
-/// at a time, the only meaningful backlog metric is Kafka lag, not in-flight count. Lag-based
-/// backpressure does not consult `drainableCount()`.
-///
-/// `drainableCount()` is still tracked (0 or 1) so `inFlight` metrics and drain reporting stay
-/// accurate while a record runs inline. Shutdown correctness is preserved by
+/// `drainableCount()` is 0 or 1. Running each record before the next poll already limits what the
+/// consumer holds, so on a per-record route backpressure has nothing to add; on a batch route the
+/// buffered records are what it counts. Shutdown correctness is preserved by
 /// `KPipeConsumer.close()`'s `thread.join` on the consumer thread.
 final class SequentialDispatcher implements Dispatcher {
 

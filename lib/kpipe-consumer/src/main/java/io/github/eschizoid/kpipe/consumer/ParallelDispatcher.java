@@ -19,8 +19,8 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 /// through the test seam gets one operating-system thread per in-flight record instead.
 /// Backpressure, not this class, is what keeps that number sane.
 ///
-/// Pairs with [BackpressureController#inFlightStrategy] in [KPipeConsumer] — `drainableCount()`
-/// returns the number of records currently submitted but not yet finished.
+/// `drainableCount()` is the number of records submitted but not yet finished, which
+/// [BackpressureController] reads through [KPipeConsumer].
 ///
 /// Creates and owns its `ExecutorService`, shut down in [#close()] using the same `shutdown +
 /// awaitTermination + shutdownNow` pattern KPipeConsumer used previously.
@@ -64,7 +64,7 @@ final class ParallelDispatcher implements Dispatcher {
   ///
   /// @param rejectHandler      invoked when the executor refuses a record during shutdown
   /// @param terminationTimeout maximum time `close()` waits for in-flight tasks to finish
-  /// @param threadFactory      creates one thread per dispatched record; must produce daemon threads
+  /// @param threadFactory      creates one daemon thread per dispatched record
   ParallelDispatcher(
     final BiConsumer<ConsumerRecord<byte[], byte[]>, RejectedExecutionException> rejectHandler,
     final Duration terminationTimeout,
@@ -147,14 +147,14 @@ final class ParallelDispatcher implements Dispatcher {
     }
     if (probe.getState() != Thread.State.NEW) {
       throw new IllegalArgumentException(
-        "threadFactory must return unstarted threads; the daemon probe would otherwise run work and the "
-          + "dispatcher would not own the thread's lifecycle"
+        "threadFactory must return unstarted threads; the daemon probe would otherwise run work and the " +
+          "dispatcher would not own the thread's lifecycle"
       );
     }
     if (!probe.isDaemon()) {
       throw new IllegalArgumentException(
-        "threadFactory must produce daemon threads: close() reaches shutdownNow(), which interrupts, "
-          + "and a task that ignores interruption would keep the JVM alive"
+        "threadFactory must produce daemon threads: close() reaches shutdownNow(), which interrupts, " +
+          "and a task that ignores interruption would keep the JVM alive"
       );
     }
     return r -> {
@@ -167,8 +167,8 @@ final class ParallelDispatcher implements Dispatcher {
       }
       if (t.getState() != Thread.State.NEW || !t.isDaemon()) {
         throw new IllegalStateException(
-          "threadFactory returned a thread that is already started or not a daemon; the dispatcher owns "
-            + "the thread's lifecycle and relies on daemon status to let the JVM exit"
+          "threadFactory returned a thread that is already started or not a daemon; the dispatcher owns " +
+            "the thread's lifecycle and relies on daemon status to let the JVM exit"
         );
       }
       return t;

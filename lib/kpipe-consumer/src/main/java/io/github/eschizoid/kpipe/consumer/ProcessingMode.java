@@ -6,13 +6,12 @@ package io.github.eschizoid.kpipe.consumer;
 ///
 /// - [#SEQUENTIAL] — records are processed one at a time on the consumer thread, in offset
 ///   order per partition. The pipeline runs synchronously inside `processRecords`; the next
-///   poll does not happen until the current record finishes. Backpressure is measured by Kafka
-///   lag (`Σ endOffset - position`) — the only metric that's meaningful when one record runs
-///   at a time.
+///   poll does not happen until the polled records finish, so the consumer never holds more than
+///   one poll's records and falls behind in the topic instead.
 ///
 /// - [#PARALLEL] — every record is dispatched to its own virtual thread via
 ///   `Executors.newVirtualThreadPerTaskExecutor()`. Unbounded parallelism, no ordering
-///   guarantees across or within keys. Backpressure is measured by total in-flight count.
+///   guarantees across or within keys.
 ///
 /// - [#KEY_ORDERED] — records with the same key process serially on a per-key virtual thread;
 ///   records with different keys process in parallel. The dispatcher maintains a bounded map
@@ -20,20 +19,22 @@ package io.github.eschizoid.kpipe.consumer;
 ///   `Builder.withKeyOrderedMaxKeys`). Records with `null` keys all serialize through a single
 ///   sentinel queue. When the cap is reached and every active key still has pending work, the
 ///   consumer thread holds dispatch until a queue drains — this acts as implicit backpressure.
-///   Backpressure is measured by total in-flight count (same as PARALLEL). Eviction reclaims
-///   any queue that is both empty AND has no active worker — non-empty queues are never
-///   evicted, which would break per-key ordering.
+///   Eviction reclaims any queue that is both empty AND has no active worker — non-empty queues
+///   are never evicted, which would break per-key ordering.
+///
+/// Backpressure works the same way in every mode: it pauses on the records in flight, including
+/// those buffered for a batch flush; see [BackpressureController].
 ///
 /// `PARALLEL` is the default. Older versions of KPipe used a `withSequentialProcessing(boolean)`
 /// setter — removed in this release per the no-deprecation policy; callers migrate to
 /// `withProcessingMode(...)` directly.
 public enum ProcessingMode {
-  /// One record at a time per partition, in offset order. Backpressure on Kafka lag.
+  /// One record at a time per partition, in offset order.
   SEQUENTIAL,
-  /// Virtual thread per record. No ordering. Backpressure on in-flight count.
+  /// Virtual thread per record. No ordering.
   PARALLEL,
   /// Per-key virtual thread with a distinct-key cap. Same-key records serialize; different
-  /// keys parallelize. Backpressure on in-flight count.
+  /// keys parallelize.
   KEY_ORDERED;
 
   /// Default cap on distinct in-flight keys for [#KEY_ORDERED]. Single source of truth

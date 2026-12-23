@@ -54,13 +54,14 @@ VT is used everywhere (consumer poll → record processing). Per-record state is
 into `StructuredTaskScope` forks and cannot leak to another record on a reused thread, and it avoids the
 inheritable-thread-local cost on a thread-per-record consumer. New per-record state follows the same rule.
 
-## §5 Strategy-based backpressure
+## §5 Backpressure
 
-`BackpressureController` encapsulates the decision logic. Two strategies, always with hysteresis (high/low watermarks)
-to prevent thrashing:
-
-- **In-flight (parallel)** — counts active virtual threads.
-- **Lag (sequential)** — `Σ (end_offset - position)`, the only meaningful metric for one-at-a-time processing.
+`BackpressureController` decides from one signal in every processing mode: records in flight, buffered batch records
+included, with high/low watermarks to prevent thrashing. The rule behind it is that a pause may only wait for work the
+consumer holds itself. Never pause on consumer lag: a paused consumer fetches nothing, so its lag cannot fall and the
+pause never ends. When buffered records are what keeps the count above the low watermark,
+`KPipeConsumer.flushBatchesHoldingBackpressure` flushes them, because a paused consumer cannot fetch the records that
+would fill the batch.
 
 ## §7 Pipeline builder
 
@@ -165,14 +166,12 @@ Log-based fallback: `withMetricsLog(Duration)` writes one `key=value` line per i
   `pause(assignment())` (per-partition pause doesn't survive revoke/assign, and this closes the
   state-flipped-before-command-queued race), then polls normally. Paused partitions fetch nothing, but the poll (a)
   keeps group membership alive — Kafka's pause+poll contract, which kills the silent `max.poll.interval.ms` eviction for
-  ALL pause sources, and (b) bounds the iteration to `pollTimeout` so `tickBackpressure` re-evaluates on a fixed cadence
-  (external lag drops — reassignment, retention truncation, offset reset — now resume the consumer). Records slipping
-  through a mid-poll rebalance are processed, never dropped (positions already advanced; dropping would lose data on
-  commit). Resume latency is ≤ `pollTimeout` (100ms default) rather than an instant unpark; the remaining unparks (pause
-  and resume edges, `close`) are best-effort latency nudges for the teardown-drain `parkNanos` path, and
-  `wakeIfBackpressureDrained` ends an in-flight backpressure wait early (see the load-drop callback below). History: the
-  old indefinite `park()` deadlocked forever under the lag strategy (SEQUENTIAL has no async completions to unpark it,
-  and lag is monotonically non-decreasing while parked) and got the consumer evicted from the group after 5 minutes.
+  ALL pause sources, and (b) bounds the iteration to `pollTimeout` so `tickBackpressure` re-evaluates on a fixed
+  cadence. Records slipping through a mid-poll rebalance are processed, never dropped (positions already advanced;
+  dropping would lose data on commit). Resume latency is ≤ `pollTimeout` (100ms default) rather than an instant unpark;
+  the remaining unparks (pause and resume edges, `close`) are best-effort latency nudges for the teardown-drain
+  `parkNanos` path, and `wakeIfBackpressureDrained` ends an in-flight backpressure wait early (see the load-drop
+  callback below).
 - **Pipeline null handling.** A null, empty or too-short record value throws `MalformedRecordException` (not retried)
   with a message naming which. Null `process()` result is intentional filtering — mark offset processed, count as
   success, no error.
@@ -321,8 +320,8 @@ deliberately escape-hatch-only.
 | Retry policy                                   | `kpipe-consumer`                                                                                | `Stream.withRetry(int, Duration)` / `MultiBuilder.withRetry(...)`                                                                      | `Builder.withRetry(int, Duration)`                                                                                                 |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Circuit breaker                                | `kpipe-consumer`                                                                                | `Stream.withCircuitBreaker(CircuitBreakerController)` / `MultiBuilder.withCircuitBreaker(...)`                                         | `Builder.withCircuitBreaker(CircuitBreakerController)`                                                                             | Rolling-window failure-rate trip. CLOSED → OPEN once both `windowSize` samples and `failureThreshold` rate are met. OPEN → HALF_OPEN via a one-shot scheduled task after `openDuration` (no periodic tick — the delay encodes the threshold). HALF_OPEN → CLOSED on next success, → OPEN on next failure (window restarts). End-to-end coverage in `KPipeCircuitBreakerIntegrationTest`.                                                                                                                                    |
 | Backpressure (default watermarks)              | `kpipe-consumer`                                                                                | `Stream.withBackpressure()` / `MultiBuilder.withBackpressure()`                                                                        | `Builder.withBackpressure()`                                                                                                       | Defaults: pause 10k, resume 7k.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Backpressure (custom watermarks)               | `kpipe-consumer`                                                                                | `Stream.withBackpressure(high, low)` / `MultiBuilder.withBackpressure(high, low)`                                                      | `Builder.withBackpressure(high, low)`                                                                                              | High/low strategy auto-derived from `ProcessingMode`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Processing mode                                | `kpipe-consumer`                                                                                | `Stream.withProcessingMode(ProcessingMode)`                                                                                            | `Builder.withProcessingMode(ProcessingMode)`                                                                                       | Three modes: `SEQUENTIAL` (lag-based BP §5), `PARALLEL` (default, in-flight BP), `KEY_ORDERED` (per-key serial via `KeyOrderedDispatcher`, in-flight BP). See §20.                                                                                                                                                                                                                                                                                                                                                          |
+| Backpressure (custom watermarks)               | `kpipe-consumer`                                                                                | `Stream.withBackpressure(high, low)` / `MultiBuilder.withBackpressure(high, low)`                                                      | `Builder.withBackpressure(high, low)`                                                                                              | Counted in records in flight (§5).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Processing mode                                | `kpipe-consumer`                                                                                | `Stream.withProcessingMode(ProcessingMode)`                                                                                            | `Builder.withProcessingMode(ProcessingMode)`                                                                                       | Three modes: `SEQUENTIAL`, `PARALLEL` (default), `KEY_ORDERED` (per-key serial via `KeyOrderedDispatcher`). See §20.                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Key-ordered LRU cap                            | `kpipe-consumer`                                                                                | `Stream.withKeyOrderedMaxKeys(int)`                                                                                                    | `Builder.withKeyOrderedMaxKeys(int)`                                                                                               | Default 10,000 distinct keys held in memory. Only meaningful for `KEY_ORDERED`. Null-keyed records share a single sentinel queue.                                                                                                                                                                                                                                                                                                                                                                                           |
 | OTel/custom metrics                            | `kpipe-otel`                                                                                    | `Stream.withMetrics(metrics)` (one shared `KPipeOtel.metrics(otel)`) / `MultiBuilder.withMetrics(...)`                                 | `Builder.withMetrics(MetricsExporter)`                                                                                             | Single-format and multi-topic both supported.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Tracing                                        | `kpipe-otel` + `kpipe-tracing`                                                                  | `Stream.withTracer(Tracer)` / `MultiBuilder.withTracer(Tracer)`                                                                        | `Builder.withTracer(Tracer)`                                                                                                       | `Tracer` is the SPI, in its own module `kpipe-tracing` (package `io.github.eschizoid.kpipe.tracing`). It is a functional interface that starts one span per consumed record, continuing the trace in the record's headers. `KPipeOtel.tracer(OpenTelemetry)` in `kpipe-otel` implements it through the instance's text-map propagator. The consumer binds the record's span in `TraceContext`, and Kafka sinks and the DLQ write it into the headers of the records they send. The default, `Tracer.noop()`, costs nothing. |
@@ -374,17 +373,18 @@ deliberately escape-hatch-only.
   `OffsetOrderingPropertyTest`'s full-shuffle property covers the any-order half — being single-threaded is what makes
   it the right instrument there, not a disqualification.
 
-  The age tick adds a second dimension: the scheduler is a **single** thread shared by every topic's tick and by the
-  circuit-breaker probe, so an age-triggered flush that blocks also delays age flushes on every other topic and the
-  breaker's OPEN → `HALF_OPEN` transition. Size-triggered flushes run wherever the dispatcher placed the record — a
-  worker virtual thread under PARALLEL and KEY_ORDERED, but the **consumer thread itself under SEQUENTIAL**, where a
-  blocking sink stalls the poll loop and risks `max.poll.interval.ms` eviction, the same end state the paused loop keeps
-  polling to avoid. One-flush-at-a-time per route is a **guarantee**, not an accident of lock placement: `BatchSink`'s
-  javadoc tells implementers their sink need not be thread-safe, so relaxing it would silently break any sink holding
-  per-instance state. `BatchPipelineWrapperConcurrencyTest.flushesForOneRouteNeverOverlap` asserts it — moving
-  `sink.apply` outside the lock fails that test with the observed concurrency. Only the sink runs under the lock; the
-  per-record outcome dispatch does not. Constructed in the consumer ctor, started in `start()`, drained in `close()` —
-  and the drain also waits on a dispatch the age tick started, which the flush lock alone does not cover.
+  The age tick adds a second dimension: the scheduler is a **single** thread shared by every topic's tick, by the
+  flushes backpressure asks for and by the circuit-breaker probe, so a flush there that blocks also delays age flushes
+  on every other topic and the breaker's OPEN → `HALF_OPEN` transition. Size-triggered flushes run wherever the
+  dispatcher placed the record — a worker virtual thread under PARALLEL and KEY_ORDERED, but the **consumer thread
+  itself under SEQUENTIAL**, where a blocking sink stalls the poll loop and risks `max.poll.interval.ms` eviction, the
+  same end state the paused loop keeps polling to avoid. One-flush-at-a-time per route is a **guarantee**, not an
+  accident of lock placement: `BatchSink`'s javadoc tells implementers their sink need not be thread-safe, so relaxing
+  it would silently break any sink holding per-instance state.
+  `BatchPipelineWrapperConcurrencyTest.flushesForOneRouteNeverOverlap` asserts it — moving `sink.apply` outside the lock
+  fails that test with the observed concurrency. Only the sink runs under the lock; the per-record outcome dispatch does
+  not. Constructed in the consumer ctor, started in `start()`, drained in `close()` — and the drain also waits on a
+  dispatch the scheduler started, which the flush lock alone does not cover.
 
 - **Backpressure participation in parallel mode.** `inFlightCount` is decremented as soon as `processRecord` returns —
   for batch paths that's "the record was buffered," which would make buffered records invisible to the in-flight
@@ -477,7 +477,7 @@ interface has three implementations selected at construction time from a `Proces
 
 - `SequentialDispatcher` — runs each record inline on the consumer thread. `drainableCount()` returns 0 or 1
   (incremented around the inline `processTask.run()`) so `inFlight` metrics and `shutdownGracefully(timeout)` drain
-  reporting stay accurate. Lag-based backpressure doesn't consult the value.
+  reporting stay accurate.
 - `ParallelDispatcher` — owns the virtual-thread executor and an `AtomicLong` in-flight counter. Submits per-record.
 - `KeyOrderedDispatcher` — LRU map keyed by record key (null → single sentinel). Each key gets its own serial queue
   drained by a virtual-thread worker. Workers exit when the queue empties; new records for the same key start a fresh
@@ -488,18 +488,17 @@ interface has three implementations selected at construction time from a `Proces
 **In-flight ownership.** Pre-1.15 `KPipeConsumer` held `AtomicLong inFlightCount` directly and called
 `incrementAndGet()` in `processRecords` and `decrementAndGet()` in `processRecord`'s finally. 1.15 moved that ownership
 into each dispatcher: all three now own their own `drainableCount()`. `SequentialDispatcher` tracks a 0/1 counter
-incremented around the inline `processTask.run()` — lag-based backpressure doesn't read it, but `inFlight` metrics and
-`shutdownGracefully(timeout)` drain reporting do, and a hardcoded 0 would lie to both. `ParallelDispatcher` and
-`KeyOrderedDispatcher` each own a real counter exposed via `drainableCount()`. `KPipeConsumer.inFlight()` is
-`dispatcher.drainableCount() + Σ batchWrappers.bufferedCount()`.
+incremented around the inline `processTask.run()`, which `inFlight` metrics and `shutdownGracefully(timeout)` drain
+reporting read. `ParallelDispatcher` and `KeyOrderedDispatcher` each own a real counter exposed via `drainableCount()`.
+`KPipeConsumer.inFlight()` is `dispatcher.drainableCount() + Σ batchWrappers.bufferedCount()`.
 
 **Load-drop callback.** The unpark that backpressure needs lives in `KPipeConsumer.wakeIfBackpressureDrained()`. The
 dispatcher invokes it through the `onComplete` argument to `dispatch()`, and each batch wrapper invokes it through
 `BatchCallbacks.onBufferReleased()` after a flush lowers its buffered count, because a batch route's records finish as
 soon as they are buffered. This keeps the dispatcher mode-agnostic about the consumer's internal state. During an
 in-flight backpressure hold the consumer parks for up to one poll timeout instead of running a paused poll, and the
-unpark ends that park once the load reaches the low watermark. The park is bounded, so the unpark sets resume latency;
-it is not a liveness invariant.
+unpark ends that park once the load reaches the low watermark, or once flushing the batch buffers would bring it there.
+The park is bounded, so the unpark sets resume latency; it is not a liveness invariant.
 
 **Migration (§16 delete + migrate).** `withSequentialProcessing(boolean)` deleted from both `KPipeConsumerBuilder` and
 the fluent `Stream` facade. Callers migrate to `withProcessingMode(ProcessingMode.SEQUENTIAL)` /

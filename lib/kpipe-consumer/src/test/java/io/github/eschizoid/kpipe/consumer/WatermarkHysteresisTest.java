@@ -2,21 +2,14 @@ package io.github.eschizoid.kpipe.consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.when;
 
 import io.github.eschizoid.kpipe.consumer.BackpressureController.Action;
-import io.github.eschizoid.kpipe.consumer.BackpressureController.Strategy;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicLong;
-import org.apache.kafka.clients.consumer.Consumer;
-import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
 
 /// Deterministic coverage for the backpressure watermark state machine.
 ///
@@ -32,10 +25,9 @@ import org.mockito.Mockito;
 /// between them — the hysteresis gap that exists to stop pause/resume thrashing. This suite
 /// pins those edges with exact-value assertions (no randomness): pause fires at exactly the
 /// high watermark and not one below it, resume fires at exactly the low watermark and not one
-/// above it, and a value oscillating inside the band never flips the decision. Both the
-/// in-flight (PARALLEL) and lag (SEQUENTIAL) strategies are exercised through the same
-/// decision path, and the in-flight reading is verified to include buffered batch records the
-/// way the consumer's `inFlight()` composes the metric.
+/// above it, and a value oscillating inside the band never flips the decision. The in-flight
+/// reading is verified to include buffered batch records the way the consumer's `inFlight()`
+/// composes it.
 ///
 /// Watermarks of `100` (high) / `50` (low) are used throughout so the boundary indices read
 /// cleanly.
@@ -47,9 +39,7 @@ class WatermarkHysteresisTest {
   /// Builds a controller whose metric is whatever `value` is supplied, so each test drives the
   /// decision purely off the watermark math.
   private static BackpressureController controllerReturning(final long value) {
-    final var strategy = Mockito.mock(Strategy.class);
-    when(strategy.getMetric(Mockito.any())).thenReturn(value);
-    return new BackpressureController(HIGH, LOW, strategy);
+    return new BackpressureController(HIGH, LOW, () -> value);
   }
 
   @Nested
@@ -59,28 +49,28 @@ class WatermarkHysteresisTest {
     @Test
     void pauseFiresAtExactlyHighWatermark() {
       final var controller = controllerReturning(HIGH);
-      assertEquals(Action.PAUSE, controller.check(null, false));
+      assertEquals(Action.PAUSE, controller.check(false));
     }
 
     /// One below the high watermark must hold (NONE), proving pause does not fire early.
     @Test
     void pauseDoesNotFireOneBelowHighWatermark() {
       final var controller = controllerReturning(HIGH - 1);
-      assertEquals(Action.NONE, controller.check(null, false));
+      assertEquals(Action.NONE, controller.check(false));
     }
 
     /// Above the high watermark still pauses (the `>=` upper region).
     @Test
     void pauseFiresAboveHighWatermark() {
       final var controller = controllerReturning(HIGH + 1);
-      assertEquals(Action.PAUSE, controller.check(null, false));
+      assertEquals(Action.PAUSE, controller.check(false));
     }
 
     /// Already paused and above high is a hold, not a redundant second PAUSE.
     @Test
     void noDoublePauseWhenAlreadyPausedAboveHigh() {
       final var controller = controllerReturning(HIGH + 1000);
-      assertEquals(Action.NONE, controller.check(null, true));
+      assertEquals(Action.NONE, controller.check(true));
     }
   }
 
@@ -91,7 +81,7 @@ class WatermarkHysteresisTest {
     @Test
     void resumeFiresAtExactlyLowWatermark() {
       final var controller = controllerReturning(LOW);
-      assertEquals(Action.RESUME, controller.check(null, true));
+      assertEquals(Action.RESUME, controller.check(true));
     }
 
     /// One above the low watermark must hold (NONE) while paused, proving resume does not
@@ -99,21 +89,21 @@ class WatermarkHysteresisTest {
     @Test
     void resumeDoesNotFireOneAboveLowWatermark() {
       final var controller = controllerReturning(LOW + 1);
-      assertEquals(Action.NONE, controller.check(null, true));
+      assertEquals(Action.NONE, controller.check(true));
     }
 
     /// Below the low watermark still resumes (the `<=` lower region).
     @Test
     void resumeFiresBelowLowWatermark() {
       final var controller = controllerReturning(LOW - 1);
-      assertEquals(Action.RESUME, controller.check(null, true));
+      assertEquals(Action.RESUME, controller.check(true));
     }
 
     /// A value in the band while NOT paused is a hold — resume only applies once paused.
     @Test
     void noResumeWhenNotPausedInBand() {
       final var controller = controllerReturning((HIGH + LOW) / 2);
-      assertEquals(Action.NONE, controller.check(null, false));
+      assertEquals(Action.NONE, controller.check(false));
     }
   }
 
@@ -127,26 +117,22 @@ class WatermarkHysteresisTest {
     @Test
     void drainingThroughBandWithoutReachingLowNeverResumes() {
       final var inFlight = new AtomicLong(HIGH);
-      final var controller = new BackpressureController(
-        HIGH,
-        LOW,
-        BackpressureController.inFlightStrategy(inFlight::get)
-      );
+      final var controller = new BackpressureController(HIGH, LOW, inFlight::get);
 
       // Enter the paused state at the high watermark.
-      assertEquals(Action.PAUSE, controller.check(null, false));
+      assertEquals(Action.PAUSE, controller.check(false));
 
       // Drain down to one above the low watermark; paused stays held the whole time.
       for (var value = HIGH; value > LOW; value--) {
         inFlight.set(value);
-        assertEquals(Action.NONE, controller.check(null, true), () ->
+        assertEquals(Action.NONE, controller.check(true), () ->
           "Expected hold while paused at value above low watermark"
         );
       }
 
       // Only when it finally touches the low watermark does RESUME fire.
       inFlight.set(LOW);
-      assertEquals(Action.RESUME, controller.check(null, true));
+      assertEquals(Action.RESUME, controller.check(true));
     }
 
     /// The mirror case: while running, a value that climbs through the band but never reaches
@@ -154,21 +140,17 @@ class WatermarkHysteresisTest {
     @Test
     void climbingThroughBandWithoutReachingHighNeverPauses() {
       final var inFlight = new AtomicLong(LOW);
-      final var controller = new BackpressureController(
-        HIGH,
-        LOW,
-        BackpressureController.inFlightStrategy(inFlight::get)
-      );
+      final var controller = new BackpressureController(HIGH, LOW, inFlight::get);
 
       for (var value = LOW; value < HIGH; value++) {
         inFlight.set(value);
-        assertEquals(Action.NONE, controller.check(null, false), () ->
+        assertEquals(Action.NONE, controller.check(false), () ->
           "Expected hold while running at value below high watermark"
         );
       }
 
       inFlight.set(HIGH);
-      assertEquals(Action.PAUSE, controller.check(null, false));
+      assertEquals(Action.PAUSE, controller.check(false));
     }
 
     /// Full oscillation: simulate the controller driving a stateful paused flag while the
@@ -178,18 +160,14 @@ class WatermarkHysteresisTest {
     @Test
     void oscillationInsideBandProducesNoStateChanges() {
       final var inFlight = new AtomicLong(HIGH); // start saturated → first check pauses
-      final var controller = new BackpressureController(
-        HIGH,
-        LOW,
-        BackpressureController.inFlightStrategy(inFlight::get)
-      );
+      final var controller = new BackpressureController(HIGH, LOW, inFlight::get);
 
       var paused = false;
       var pauseCount = 0;
       var resumeCount = 0;
 
       // First check at the high watermark: pauses once.
-      switch (controller.check(null, paused)) {
+      switch (controller.check(paused)) {
         case PAUSE -> {
           paused = true;
           pauseCount++;
@@ -208,7 +186,7 @@ class WatermarkHysteresisTest {
       final long[] bandWalk = { LOW + 1, HIGH - 1, (HIGH + LOW) / 2, HIGH - 1, LOW + 1, LOW + 2 };
       for (var cycle = 0; cycle < 100; cycle++) {
         inFlight.set(bandWalk[cycle % bandWalk.length]);
-        switch (controller.check(null, paused)) {
+        switch (controller.check(paused)) {
           case PAUSE -> {
             paused = true;
             pauseCount++;
@@ -229,67 +207,6 @@ class WatermarkHysteresisTest {
   }
 
   @Nested
-  class BothStrategies {
-
-    /// The in-flight (PARALLEL) strategy reads its supplier and the decision lands at the
-    /// watermark edges identically to the abstract math above.
-    @Test
-    void inFlightStrategyDecidesAtEdges() {
-      final var inFlight = new AtomicLong(HIGH);
-      final var controller = new BackpressureController(
-        HIGH,
-        LOW,
-        BackpressureController.inFlightStrategy(inFlight::get)
-      );
-
-      assertEquals(Action.PAUSE, controller.check(null, false));
-
-      inFlight.set(HIGH - 1);
-      assertEquals(Action.NONE, controller.check(null, false));
-
-      inFlight.set(LOW);
-      assertEquals(Action.RESUME, controller.check(null, true));
-
-      inFlight.set(LOW + 1);
-      assertEquals(Action.NONE, controller.check(null, true));
-    }
-
-    /// The lag (SEQUENTIAL) strategy computes `Σ (endOffset - position)` over the assignment
-    /// and the decision lands at the same edges. We craft lag exactly equal to the high
-    /// watermark, one below it, and exactly the low watermark.
-    @Test
-    void lagStrategyDecidesAtEdges() {
-      final var strategy = BackpressureController.lagStrategy();
-      final var controller = new BackpressureController(HIGH, LOW, strategy);
-
-      // Lag exactly == HIGH → pause when running.
-      assertEquals(Action.PAUSE, controller.check(consumerWithLag(HIGH), false));
-
-      // Lag one below HIGH → hold.
-      assertEquals(Action.NONE, controller.check(consumerWithLag(HIGH - 1), false));
-
-      // Lag exactly == LOW → resume when paused.
-      assertEquals(Action.RESUME, controller.check(consumerWithLag(LOW), true));
-
-      // Lag one above LOW → hold while paused (band).
-      assertEquals(Action.NONE, controller.check(consumerWithLag(LOW + 1), true));
-    }
-
-    /// Builds a mock consumer whose single-partition lag equals `targetLag` (endOffset -
-    /// position). Keeps the lag-strategy edge tests free of arithmetic noise.
-    private static Consumer<?, ?> consumerWithLag(final long targetLag) {
-      final var consumer = Mockito.mock(Consumer.class);
-      final var tp = new TopicPartition("topic", 0);
-      final var assignment = Set.of(tp);
-      final long position = 1_000L;
-      when(consumer.assignment()).thenReturn(assignment);
-      when(consumer.endOffsets(Mockito.eq(assignment), Mockito.any())).thenReturn(Map.of(tp, position + targetLag));
-      when(consumer.position(tp)).thenReturn(position);
-      return consumer;
-    }
-  }
-
-  @Nested
   class InFlightIncludesBufferedBatchRecords {
 
     /// The consumer composes its in-flight metric as `dispatcher.drainableCount() + Σ buffered
@@ -302,17 +219,13 @@ class WatermarkHysteresisTest {
       final var dispatcherPending = new AtomicLong(0);
       final var bufferedBatch = new AtomicLong(0);
       // Mirrors KPipeConsumer.inFlight(): pending workers + buffered batch records.
-      final var controller = new BackpressureController(
-        HIGH,
-        LOW,
-        BackpressureController.inFlightStrategy(() -> dispatcherPending.get() + bufferedBatch.get())
-      );
+      final var controller = new BackpressureController(HIGH, LOW, () -> dispatcherPending.get() + bufferedBatch.get());
 
       // No workers active, but the batch buffer is saturated at the high watermark → PAUSE.
       bufferedBatch.set(HIGH);
       assertEquals(
         Action.PAUSE,
-        controller.check(null, false),
+        controller.check(false),
         "Buffered batch records alone must be able to trip the pause watermark"
       );
 
@@ -322,13 +235,13 @@ class WatermarkHysteresisTest {
       bufferedBatch.set(LOW + 1);
       assertEquals(
         Action.NONE,
-        controller.check(null, true),
+        controller.check(true),
         "Buffered records above low watermark must keep the consumer paused"
       );
 
       // Buffer drains to the low watermark → resume.
       bufferedBatch.set(LOW);
-      assertEquals(Action.RESUME, controller.check(null, true));
+      assertEquals(Action.RESUME, controller.check(true));
     }
 
     /// The composite is a true sum: neither dimension alone reaches the high watermark, but
@@ -338,18 +251,14 @@ class WatermarkHysteresisTest {
     void pendingAndBufferedSumToTripWatermark() {
       final var dispatcherPending = new AtomicLong(HIGH - 1); // just under high on its own
       final var bufferedBatch = new AtomicLong(0);
-      final var controller = new BackpressureController(
-        HIGH,
-        LOW,
-        BackpressureController.inFlightStrategy(() -> dispatcherPending.get() + bufferedBatch.get())
-      );
+      final var controller = new BackpressureController(HIGH, LOW, () -> dispatcherPending.get() + bufferedBatch.get());
 
       // Each dimension below high; sum below high → hold.
-      assertEquals(Action.NONE, controller.check(null, false));
+      assertEquals(Action.NONE, controller.check(false));
 
       // One buffered record tips the sum to exactly the high watermark → pause.
       bufferedBatch.set(1);
-      assertEquals(Action.PAUSE, controller.check(null, false));
+      assertEquals(Action.PAUSE, controller.check(false));
     }
   }
 
@@ -364,13 +273,9 @@ class WatermarkHysteresisTest {
     @Test
     void controllerReadsCurrentCountAsParallelWorkersComplete() throws InterruptedException {
       final var inFlight = new AtomicLong(HIGH + 5); // start saturated
-      final var controller = new BackpressureController(
-        HIGH,
-        LOW,
-        BackpressureController.inFlightStrategy(inFlight::get)
-      );
+      final var controller = new BackpressureController(HIGH, LOW, inFlight::get);
 
-      assertEquals(Action.PAUSE, controller.check(null, false));
+      assertEquals(Action.PAUSE, controller.check(false));
 
       // A virtual thread completes records one at a time; after each completion we re-check.
       final var observed = new ArrayList<Action>();
@@ -380,7 +285,7 @@ class WatermarkHysteresisTest {
         for (var remaining = HIGH + 4; remaining >= LOW - 1; remaining--) {
           inFlight.set(remaining);
           synchronized (observed) {
-            observed.add(controller.check(null, true));
+            observed.add(controller.check(true));
           }
         }
         done.countDown();

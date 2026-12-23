@@ -1,5 +1,6 @@
 package io.github.eschizoid.kpipe.consumer;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Duration;
@@ -8,11 +9,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.common.TopicPartition;
@@ -52,30 +55,41 @@ class ResumeFlushBeforePollTest {
     properties.put("value.deserializer", "org.apache.kafka.common.serialization.StringDeserializer");
   }
 
-  /// Backpressure release: the lag drops, the tick resumes the consumer, and the poll in that same
-  /// iteration must already see un-paused partitions.
+  /// Backpressure release: the records in flight finish, the tick resumes the consumer, and the
+  /// poll in that same iteration must already see un-paused partitions.
   @Test
   void backpressureReleaseResumesKafkaBeforeTheNextPoll() throws InterruptedException {
     final var consumerRef = new AtomicReference<KPipeConsumer>();
     final var pollsUnableToFetch = new AtomicLong();
     final var mockConsumer = instrumentedConsumer(consumerRef, pollsUnableToFetch);
-    mockConsumer.updateEndOffsets(Map.of(PARTITION, 100L)); // lag = 100 >= high(5) -> PAUSE
+    for (int i = 0; i < 5; i++) mockConsumer.addRecord(
+      new ConsumerRecord<>(TOPIC, 0, i, ("k" + i).getBytes(UTF_8), "v".getBytes(UTF_8))
+    );
+    final var release = new CountDownLatch(1);
 
     final var consumer = KPipeConsumer.builder()
       .withProperties(properties)
       .withTopic(TOPIC)
-      .withPipeline(TestPipelines.identity())
+      .withPipeline(
+        TestPipelines.sideEffect(value -> {
+          try {
+            release.await();
+          } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+          return value;
+        })
+      )
       .withBackpressure(5, 2)
-      .withProcessingMode(ProcessingMode.SEQUENTIAL)
       .withConsumer(() -> mockConsumer)
       .build();
     consumerRef.set(consumer);
 
     try {
       consumer.start();
-      TestAwaits.pollUntil(() -> !mockConsumer.paused().isEmpty(), AWAIT, "lag backpressure pauses the consumer");
+      TestAwaits.pollUntil(() -> !mockConsumer.paused().isEmpty(), AWAIT, "five records in flight pause the consumer");
 
-      mockConsumer.updateEndOffsets(Map.of(PARTITION, 0L)); // lag = 0 <= low(2) -> RESUME
+      release.countDown();
       TestAwaits.pollUntil(() -> mockConsumer.paused().isEmpty(), AWAIT, "resume reaches the Kafka consumer");
       TestAwaits.pollUntil(() -> !consumer.isPaused(), AWAIT, "the consumer is no longer paused");
 
@@ -86,6 +100,7 @@ class ResumeFlushBeforePollTest {
           "still-paused assignment cannot fetch and costs a full pollTimeout"
       );
     } finally {
+      release.countDown();
       consumer.close();
     }
   }

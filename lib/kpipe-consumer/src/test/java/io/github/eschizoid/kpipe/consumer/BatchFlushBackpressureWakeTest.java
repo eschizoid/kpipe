@@ -22,8 +22,8 @@ import org.junit.jupiter.api.Test;
 /// the load.
 ///
 /// Records on a batch route finish their per-record work as soon as they are buffered, while the
-/// buffer still counts toward the in-flight load. An age-triggered flush runs on the scheduler and
-/// is the event that brings the load under the low watermark, so it has to wake the consumer
+/// buffer still counts toward the in-flight load. A flush on the scheduler's thread is the event
+/// that brings the load under the low watermark, so it has to wake the consumer
 /// thread the same way a record completion does. As in [BackpressureReleaseLatencyTest], the mock
 /// consumer blocks for the whole timeout in a fully paused poll, as a real broker connection does.
 class BatchFlushBackpressureWakeTest {
@@ -35,7 +35,7 @@ class BatchFlushBackpressureWakeTest {
   private static final Duration POLL_TIMEOUT = Duration.ofSeconds(5);
 
   @Test
-  void ageTriggeredFlushThatDrainsTheLoadResumesWithoutWaitingOutThePollTimeout() throws InterruptedException {
+  void aFlushThatDrainsTheLoadResumesWithoutWaitingOutThePollTimeout() throws InterruptedException {
     final var mockConsumer = new MockConsumer<byte[], byte[]>("earliest") {
       @Override
       public synchronized void subscribe(final Collection<String> topics) {}
@@ -71,7 +71,7 @@ class BatchFlushBackpressureWakeTest {
     properties.put("key.deserializer", "org.apache.kafka.common.serialization.ByteArrayDeserializer");
     properties.put("value.deserializer", "org.apache.kafka.common.serialization.ByteArrayDeserializer");
 
-    // The size limit is never reached, so every flush is age-triggered on the scheduler thread.
+    // The size limit is never reached, so every flush runs on the scheduler thread.
     // Each poll hands over more records than the high watermark, so every poll trips a pause.
     final var consumer = KPipeConsumer.builder()
       .withProperties(properties)

@@ -124,8 +124,7 @@ public interface Stream<T> {
 
   /// Returns a new stream with backpressure enabled using default watermarks
   /// (`BackpressureController.DEFAULT_HIGH_WATERMARK` for pause,
-  /// `BackpressureController.DEFAULT_LOW_WATERMARK` for resume). The strategy is in-flight in
-  /// parallel mode and consumer-lag in sequential mode.
+  /// `BackpressureController.DEFAULT_LOW_WATERMARK` for resume), counted in records in flight.
   ///
   /// Backpressure is enabled by default; calling this method is only required when you want
   /// to override the watermarks via [#withBackpressure(long, long)].
@@ -134,8 +133,9 @@ public interface Stream<T> {
   Stream<T> withBackpressure();
 
   /// Returns a new stream with backpressure enabled using explicit watermarks. Hysteresis: the
-  /// consumer pauses Kafka polling when the metric reaches `high` and resumes when it drops to
-  /// or below `low`.
+  /// consumer pauses fetching when its records in flight reach `high` and resumes when they drop
+  /// to or below `low`. A record is in flight while it is processed, queued behind its key, or
+  /// buffered for a batch.
   ///
   /// @param high pause threshold (must be > 0)
   /// @param low resume threshold (must be ≥ 0 and strictly less than `high`)
@@ -145,13 +145,11 @@ public interface Stream<T> {
 
   /// Returns a new stream with the processing mode set. See [ProcessingMode] for semantics:
   ///
-  /// - `SEQUENTIAL`: one message at a time per partition, in offset order. Lag-based
-  ///   backpressure.
-  /// - `PARALLEL` (default): virtual thread per record. No ordering guarantees. In-flight
-  ///   backpressure.
+  /// - `SEQUENTIAL`: one message at a time per partition, in offset order.
+  /// - `PARALLEL` (default): virtual thread per record. No ordering guarantees.
   /// - `KEY_ORDERED`: per-key serial processing on a virtual thread per key, with a key cap
   ///   (default 10,000 keys; override with [#withKeyOrderedMaxKeys]). Records with the same
-  ///   key process in order; different keys process in parallel. In-flight backpressure.
+  ///   key process in order; different keys process in parallel.
   ///
   /// @param mode the processing mode (must be non-null)
   /// @return a new stream with the processing mode configured
@@ -430,10 +428,11 @@ public interface Stream<T> {
   /// [#withHeader]; `RecordContext.current()` throws there, because the batch covers many records.
   ///
   /// **All processing modes are supported.** Default is parallel; call [#withProcessingMode]
-  /// to switch to per-partition or per-key ordering. Under the in-flight-backpressure modes
-  /// (`PARALLEL` and `KEY_ORDERED`), buffered records count toward the in-flight metric so a
-  /// slow sink cannot let the buffer grow unbounded; `SEQUENTIAL` uses lag-based backpressure
-  /// instead. For multi-topic batch consumers, use the [KPipe#multi] builder.
+  /// to switch to per-partition or per-key ordering. Buffered records count
+  /// toward backpressure, so a slow sink cannot let the buffer grow unbounded, and a pause that
+  /// only buffered records are holding flushes them, so a batch never grows past the high
+  /// watermark plus one poll's records. For multi-topic batch consumers, use the [KPipe#multi]
+  /// builder.
   ///
   /// @param sink the batch sink invoked on each flush (must not be null)
   /// @param policy the size/age flush thresholds (must not be null)

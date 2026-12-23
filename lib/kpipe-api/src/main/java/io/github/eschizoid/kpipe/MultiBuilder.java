@@ -144,8 +144,8 @@ public final class MultiBuilder {
     return this;
   }
 
-  /// Enables backpressure with custom high/low watermarks (hysteresis). The strategy is derived
-  /// from the consumer's processing mode. Consumer-wide, mirror of
+  /// Enables backpressure with custom high/low watermarks (hysteresis), counted in
+  /// records in flight. Consumer-wide, mirror of
   /// `Stream.withBackpressure(long, long)`.
   ///
   /// @param high pause watermark (must be > low)

@@ -43,12 +43,12 @@ class BackpressureHysteresisPropertyTest {
   ) {
     final var low = Math.round(high * 0.7);
     final var metric = new AtomicLong();
-    final var controller = new BackpressureController(high, low, BackpressureController.inFlightStrategy(metric::get));
+    final var controller = new BackpressureController(high, low, metric::get);
 
     var paused = false;
     for (final var load : loads) {
       metric.set(load);
-      switch (controller.check(null, paused)) {
+      switch (controller.check(paused)) {
         case PAUSE -> {
           assertTrue(load >= high, "PAUSE at %d below high watermark %d".formatted(load, high));
           assertFalse(paused, "PAUSE must never fire while already paused");
@@ -72,13 +72,13 @@ class BackpressureHysteresisPropertyTest {
   ) {
     final var low = Math.round(high * 0.7);
     final var metric = new AtomicLong();
-    final var controller = new BackpressureController(high, low, BackpressureController.inFlightStrategy(metric::get));
+    final var controller = new BackpressureController(high, low, metric::get);
 
     var paused = false;
     Action lastEdge = null;
     for (final var load : loads) {
       metric.set(load);
-      final var action = controller.check(null, paused);
+      final var action = controller.check(paused);
       switch (action) {
         case PAUSE -> {
           assertNotEquals(Action.PAUSE, lastEdge, "pause-pause without a resume between is flapping");

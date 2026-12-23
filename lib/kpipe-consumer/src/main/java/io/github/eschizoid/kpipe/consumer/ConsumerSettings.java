@@ -168,8 +168,8 @@ public final class ConsumerSettings {
     );
   }
 
-  /// Pauses fetching when the backpressure metric reaches `high` and resumes once it falls to
-  /// `low`. The metric is records in flight, or the consumer's lag in `SEQUENTIAL` mode.
+  /// Pauses fetching when the records in flight reach `high` and resumes once they fall to `low`.
+  /// A record is in flight while it is processed, queued behind its key, or buffered for a batch.
   ///
   /// @param high the watermark that pauses, greater than zero
   /// @param low  the watermark that resumes, zero or more and less than `high`
