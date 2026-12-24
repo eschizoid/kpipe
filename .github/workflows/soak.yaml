@@ -1,0 +1,65 @@
+name: Soak
+
+# One consumer per processing mode under load for hours, on free standard runners. A job there ends
+# after six hours, and memory does not carry over from one job to the next, so a run is one stretch
+# of five and a half hours per mode rather than several joined into a longer one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long each mode runs, at most 330"
+        default: "330"
+      leak:
+        description: "Leak on purpose, to see the run fail: none, heap or threads"
+        default: "none"
+  schedule:
+    # Saturdays 02:00 UTC.
+    - cron: "0 2 * * 6"
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [ SEQUENTIAL, PARALLEL, KEY_ORDERED ]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: "graalvm"
+          java-version: "25"
+          cache: "gradle"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6.4.1
+
+      - name: Soak
+        env:
+          MINUTES: ${{ inputs.minutes || '330' }}
+          LEAK: ${{ inputs.leak || 'none' }}
+        run: |
+          ./gradlew --no-daemon :lib:kpipe-consumer:soak \
+            -Psoak.mode=${{ matrix.mode }} "-Psoak.minutes=$MINUTES" "-Psoak.leak=$LEAK"
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: cat lib/kpipe-consumer/build/soak/report.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload samples
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak-${{ matrix.mode }}-${{ github.run_id }}
+          path: |
+            lib/kpipe-consumer/build/soak/report.md
+            lib/kpipe-consumer/build/soak/samples.csv
+          retention-days: 90
