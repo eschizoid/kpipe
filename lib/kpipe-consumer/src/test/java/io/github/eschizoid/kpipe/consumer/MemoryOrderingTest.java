@@ -33,8 +33,9 @@ class MemoryOrderingTest {
   private static final String TOPIC = "orders";
   private static final int ROUNDS = Integer.getInteger("kpipe.memoryOrderingRounds", 200);
   /// Without its synchronization the pause goes wrong far less often than a plain hand-over, so it
-  /// takes more rounds to see it.
-  private static final int PAUSE_ROUNDS = 10 * ROUNDS;
+  /// takes more rounds to see it. An x86 CPU shows it as well, and more often than an arm64 one,
+  /// so the normal build is what guards it.
+  private static final int PAUSE_ROUNDS = Math.max(10_000, 10 * ROUNDS);
   private static final int STATES_PER_ROUND = 1_000;
   /// Long enough for the other thread to wake up at the start of a round.
   private static final int SPINS = 10_000;
