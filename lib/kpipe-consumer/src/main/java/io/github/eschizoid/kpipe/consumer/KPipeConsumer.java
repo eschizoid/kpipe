@@ -585,6 +585,7 @@ public class KPipeConsumer implements AutoCloseable {
     if (state.get() == ConsumerState.CLOSED) throw new IllegalStateException("Cannot restart a closed consumer");
     if (!state.compareAndSet(ConsumerState.CREATED, ConsumerState.RUNNING)) return;
     startingThread = Thread.currentThread();
+    GraalCompilerWarning.logOnce();
     try {
       startParts();
       final var thread = consumerThread();
