@@ -1,0 +1,69 @@
+name: Soak
+
+# One consumer per processing mode under load for hours, on free standard runners. A job there ends
+# after six hours, and memory does not carry over from one job to the next, so a run is one stretch
+# of five and a half hours per mode rather than several joined into a longer one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long each mode runs, 5 to 330"
+        default: "330"
+      sabotage:
+        description: "Break one thing on purpose, to see the run fail: none, heap, threads, commit or dead-letters"
+        default: "none"
+  schedule:
+    # Saturdays 02:00 UTC.
+    - cron: "0 2 * * 6"
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [ SEQUENTIAL, PARALLEL, KEY_ORDERED ]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK
+        # Not GraalVM, where SoakHarness skips itself. See issue #469.
+        uses: actions/setup-java@v6
+        with:
+          distribution: "temurin"
+          java-version: "25"
+          cache: "gradle"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6.4.1
+
+      - name: Soak
+        env:
+          MINUTES: ${{ inputs.minutes || '330' }}
+          SABOTAGE: ${{ inputs.sabotage || 'none' }}
+        run: |
+          ./gradlew --no-daemon :lib:kpipe-consumer:soak \
+            -Psoak.mode=${{ matrix.mode }} "-Psoak.minutes=$MINUTES" "-Psoak.sabotage=$SABOTAGE"
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        # Fails when there is no report, so a run that skipped itself or crashed is never green.
+        run: cat lib/kpipe-consumer/build/soak/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload samples
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak-${{ matrix.mode }}-${{ github.run_id }}
+          path: |
+            lib/kpipe-consumer/build/soak/report.md
+            lib/kpipe-consumer/build/soak/samples.csv
+            lib/kpipe-consumer/build/soak/histogram-*.txt
+            lib/kpipe-consumer/hs_err*.log
+          retention-days: 90

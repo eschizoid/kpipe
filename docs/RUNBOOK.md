@@ -165,7 +165,8 @@ stays there while later records are processed. No record is lost, but a restart 
    `jcmd <pid> Thread.dump_to_file -overwrite /tmp/threads.txt` and search the file for your operator or sink. Do not
    use `jstack`, because it does not list virtual threads. If the image has no `jcmd`, run it from a container with a
    JDK of the same version that shares the pod's processes and user. The file is then at
-   `/proc/<pid>/root/tmp/threads.txt`.
+   `/proc/<pid>/root/tmp/threads.txt`. On JDK 25, taking the dump can crash the process in rare cases
+   ([JDK-8364343](https://bugs.openjdk.org/browse/JDK-8364343)). Take it only when you are ready to restart anyway.
 5. Restart the consumer to process the record again, and add a timeout to the call that hung. KPipe does not stop a call
    in your code.
 

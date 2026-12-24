@@ -89,6 +89,47 @@ configure<FrayExtension> {
   testTask = "frayTest"
 }
 
+// Hours of load on one consumer against a real broker; see SoakHarness. It has a source set of its
+// own so that neither the published jar nor the test task carries it, and it needs Docker.
+val soak: SourceSet by sourceSets.creating {
+  java.srcDir("src/soak/java")
+  compileClasspath += sourceSets.main.get().output
+  runtimeClasspath += sourceSets.main.get().output
+}
+
+dependencies {
+  "soakImplementation"(project(":lib:kpipe-core"))
+  "soakImplementation"(project(":lib:kpipe-producer"))
+  "soakImplementation"(project(":lib:kpipe-tracing"))
+  "soakImplementation"(libs.kafkaClients)
+  "soakImplementation"(libs.testcontainersKafka)
+  "soakRuntimeOnly"(libs.slf4jSimple)
+}
+
+tasks.named<JavaCompile>("compileSoakJava") {
+  modularity.inferModulePath.set(false)
+}
+
+tasks.register<JavaExec>("soak") {
+  group = "verification"
+  description = "Runs a consumer for hours and fails when something it holds keeps growing. Needs Docker."
+  classpath = soak.runtimeClasspath
+  mainClass.set("io.github.eschizoid.kpipe.consumer.SoakHarness")
+  jvmArgs("-Xmx1g")
+  systemProperty("org.slf4j.simpleLogger.defaultLogLevel", "warn")
+  systemProperty("java.util.logging.config.file", file("src/soak/resources/logging.properties").absolutePath)
+  systemProperty(
+    "soak.output",
+    layout.buildDirectory
+      .dir("soak")
+      .get()
+      .asFile.absolutePath,
+  )
+  listOf("soak.mode", "soak.minutes", "soak.ratePerSecond", "soak.sabotage", "soak.memberEverySeconds").forEach { name ->
+    providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
+  }
+}
+
 tasks.test {
   minHeapSize = "1g"
   maxHeapSize = "4g"
