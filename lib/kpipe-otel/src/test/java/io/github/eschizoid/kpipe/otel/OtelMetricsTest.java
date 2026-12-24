@@ -38,6 +38,8 @@ class OtelMetricsTest {
     private final String group;
     volatile MetricsSnapshot metrics = MetricsSnapshot.empty();
     volatile CircuitBreakerState state = CircuitBreakerState.CLOSED;
+    volatile boolean running = true;
+    volatile boolean pollsFailing;
     volatile RuntimeException failure;
 
     FakeSource(final String group) {
@@ -57,7 +59,7 @@ class OtelMetricsTest {
 
     @Override
     public HealthSnapshot health() {
-      return new HealthSnapshot(true, Set.of(), state, false);
+      return new HealthSnapshot(running, Set.of(), state, pollsFailing);
     }
   }
 
@@ -253,6 +255,27 @@ class OtelMetricsTest {
     assertEquals(0.05, p.getSum(), 1e-9);
     assertEquals(0.001, p.getBoundaries().getFirst(), "bucket advice in seconds, not the SDK's millisecond defaults");
     assertEquals(10.0, p.getBoundaries().getLast());
+  }
+
+  @Test
+  void unhealthyCountsRunningConsumersThatCannotConsume() {
+    final var reader = InMemoryMetricReader.create();
+    final var metrics = KPipeOtel.metrics(sdk(reader));
+    final var one = new FakeSource(GROUP);
+    final var two = new FakeSource(GROUP);
+    metrics.start(one);
+    final var exportTwo = metrics.start(two);
+    assertEquals(0L, sum(reader.collectAllMetrics(), "kpipe.consumer.unhealthy", GROUP_ONLY), "both healthy");
+
+    one.pollsFailing = true;
+    two.state = CircuitBreakerState.OPEN;
+    assertEquals(2L, sum(reader.collectAllMetrics(), "kpipe.consumer.unhealthy", GROUP_ONLY));
+
+    one.running = false;
+    assertEquals(1L, sum(reader.collectAllMetrics(), "kpipe.consumer.unhealthy", GROUP_ONLY), "one is shutting down");
+
+    exportTwo.close();
+    assertEquals(0L, sum(reader.collectAllMetrics(), "kpipe.consumer.unhealthy", GROUP_ONLY), "the other is closed");
   }
 
   @Test
