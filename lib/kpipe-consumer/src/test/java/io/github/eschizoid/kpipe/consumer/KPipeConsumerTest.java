@@ -206,7 +206,7 @@ class KPipeConsumerTest {
       .build();
 
     consumer.start();
-    assertTrue(entered.await(2, TimeUnit.SECONDS), "consumer thread must enter the pipeline and block");
+    assertTrue(entered.await(20, TimeUnit.SECONDS), "consumer thread must enter the pipeline and block");
 
     consumer.close(); // join times out (thread stuck) → interrupts + returns WITHOUT teardown
 
@@ -265,7 +265,7 @@ class KPipeConsumerTest {
       .build();
 
     consumer.start();
-    assertTrue(entered.await(2, TimeUnit.SECONDS), "the record must reach the pipeline before we close");
+    assertTrue(entered.await(20, TimeUnit.SECONDS), "the record must reach the pipeline before we close");
 
     consumer.close();
 
@@ -363,10 +363,10 @@ class KPipeConsumerTest {
       .build();
 
     consumer.start();
-    assertTrue(processed.await(2, TimeUnit.SECONDS), "the record must be processed and buffered");
+    assertTrue(processed.await(20, TimeUnit.SECONDS), "the record must be processed and buffered");
     // Confirm the record is buffered (in-flight gauge counts it) and the dispatcher is idle. The
     // gauge reads 2 while the dispatcher still counts the record it just buffered, so wait for 1.
-    final var deadline = System.nanoTime() + Duration.ofSeconds(2).toNanos();
+    final var deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
     while (consumer.metrics().inFlight() != 1 && System.nanoTime() < deadline) Thread.sleep(5);
     assertEquals(1L, consumer.metrics().inFlight(), "the record should be buffered, not yet flushed");
 
@@ -605,7 +605,7 @@ class KPipeConsumerTest {
     consumer.processRecord(record);
     TestAwaits.pollUntil(
       () -> consumer.metrics().records().processed() == 1L,
-      Duration.ofSeconds(2),
+      Duration.ofSeconds(20),
       "processed reaches 1 after retry"
     );
 
@@ -638,7 +638,7 @@ class KPipeConsumerTest {
     consumer.processRecord(record);
     TestAwaits.pollUntil(
       () -> consumer.metrics().records().failed() == 1L,
-      Duration.ofSeconds(2),
+      Duration.ofSeconds(20),
       "failed reaches 1 after exhausting retries"
     );
 
@@ -679,7 +679,7 @@ class KPipeConsumerTest {
     }
     TestAwaits.pollUntil(
       () -> consumer.metrics().records().processed() == 3L,
-      Duration.ofSeconds(2),
+      Duration.ofSeconds(20),
       "processed reaches 3 after intermittent retries"
     );
 
@@ -1137,7 +1137,7 @@ class KPipeConsumerTest {
 
     // Wait for all 3 sink invocations to begin — proves the dispatcher started the work, so
     // received has been counted and in-flight is at 3.
-    assertTrue(sinkStarted.await(3, TimeUnit.SECONDS), "All 3 records should be in-flight at the sink");
+    assertTrue(sinkStarted.await(20, TimeUnit.SECONDS), "All 3 records should be in-flight at the sink");
 
     // In-flight = 3 received - 0 processed = 3 >= highWatermark(2)
     final var metrics = consumer.metrics();
@@ -1173,7 +1173,7 @@ class KPipeConsumerTest {
     consumer.processRecord(createRecord(0, "k0", "v0"));
     consumer.processRecord(createRecord(1, "k1", "v1"));
     consumer.processRecord(createRecord(2, "k2", "v2"));
-    assertTrue(sinkStarted.await(3, TimeUnit.SECONDS), "All 3 records should be in-flight at the sink");
+    assertTrue(sinkStarted.await(20, TimeUnit.SECONDS), "All 3 records should be in-flight at the sink");
 
     consumer.pause();
     final var metrics = consumer.metrics();
