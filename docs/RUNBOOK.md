@@ -114,20 +114,21 @@ The `kpipe.consumer.dlq.failed` metric counts these records. KPipe does not comm
 ## The circuit breaker opened
 
 The breaker opens when too many of the last records failed, and KPipe then stops fetching. The usual cause is a failure
-in a system that your sink calls.
+in a system that your sink calls. The records that KPipe was already processing are finished, and they can fail too. In
+`PARALLEL` and `KEY_ORDERED`, they are at most the high watermark plus one poll, which is 10,500 with the defaults.
 
 1. Check the systems that your sink calls, and fix the one that fails. The log line `Circuit breaker tripped` shows the
    failure rate.
-2. If the repair takes long, stop the consumer from testing the system. After each `openDuration`, KPipe fetches records
-   again, and the ones that fail go to the dead-letter topic, or are skipped if you have none. In `SEQUENTIAL` mode,
-   each test can fail the rest of one poll. In the other modes, it can fail as many records as the high watermark plus
-   one poll, which is 10,500 with the defaults.
+2. Decide whether KPipe may keep testing the system during the repair. After each `openDuration`, KPipe processes one
+   record as a test, in every processing mode. If the record fails, it goes to the dead-letter topic, or is skipped if
+   you have none, and KPipe waits for another `openDuration`. With 30 seconds, about 120 records fail in an hour. If you
+   can't accept that, stop the tests.
    - Set the number of replicas of your deployment to zero. Do not only stop the consumer, because Kubernetes then
      restarts the container and the tests continue.
    - If your code builds a `KPipeConsumer` itself, you can call `pause()` instead. While it is paused, the consumer
      reports that it is healthy, although it does not consume.
 3. After the repair, set the number of replicas back, or call `resume()` if you paused. If you did neither, wait for
-   `openDuration`. The breaker closes when the first record succeeds.
+   `openDuration`. The breaker closes when a test record succeeds, and KPipe then processes the records it held back.
 4. Replay the records in the dead-letter topic, as described in [Records fail](#records-fail).
 
 Do not restart a consumer because its breaker is open, and do not use `health().healthy()` for a Kubernetes liveness
