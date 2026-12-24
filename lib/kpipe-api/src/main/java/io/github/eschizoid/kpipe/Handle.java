@@ -12,9 +12,10 @@ import java.util.Map;
 /// Implements [AutoCloseable] for try-with-resources usage; the default `close()` performs a
 /// graceful shutdown with a 5-second timeout.
 public interface Handle extends AutoCloseable {
-  /// The consumer's health now: whether it runs, which sources hold a pause, and the circuit
-  /// breaker's state, each read once. `health().healthy()` is the liveness answer; wire a
-  /// probe with `HttpHealthServer.fromEnv(handle::health, "app")`.
+  /// The consumer's health now: whether it runs, which sources hold a pause, the circuit
+  /// breaker's state and whether its Kafka polls keep failing, each read once. `health().healthy()`
+  /// is the answer for alerts and readiness probes; wire one with
+  /// `HttpHealthServer.fromEnv(handle::health, "app")`.
   ///
   /// @return an immutable point-in-time health view
   HealthSnapshot health();

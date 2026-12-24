@@ -54,6 +54,7 @@ import java.util.function.LongSupplier;
 /// | `kpipe.consumer.circuit_breaker.state` | up-down counter, per state | `{consumer}` |
 /// | `kpipe.consumer.offsets.commits` | counter | `{commit}` |
 /// | `kpipe.consumer.offsets.commit_failures` | counter | `{commit}` |
+/// | `kpipe.consumer.poll.failures` | counter | `{poll}` |
 ///
 /// Every instrument carries `messaging.consumer.group.name` when the consumer has a `group.id`;
 /// per-topic ones also carry `messaging.destination.name`, and the state instrument carries
@@ -151,6 +152,11 @@ final class OtelMetrics implements MetricsExporter {
       .setDescription("Offset commits that failed or did not finish in time")
       .setUnit("{commit}")
       .buildObserver();
+    final var pollFailures = meter
+      .counterBuilder("kpipe.consumer.poll.failures")
+      .setDescription("Kafka polls that threw")
+      .setUnit("{poll}")
+      .buildObserver();
     final var state = meter
       .upDownCounterBuilder("kpipe.consumer.circuit_breaker.state")
       .setDescription("Consumers whose circuit breaker is in each state")
@@ -176,6 +182,7 @@ final class OtelMetrics implements MetricsExporter {
           openTime.record(g.openNanos / 1e9, attributes);
           commits.record(g.commits, attributes);
           commitFailures.record(g.commitFailures, attributes);
+          pollFailures.record(g.pollFailures, attributes);
         });
         collection.inFlight.forEach((attributes, n) -> inFlight.record(n, attributes));
         collection.lag.forEach((attributes, n) -> lag.record(n, attributes));
@@ -196,6 +203,7 @@ final class OtelMetrics implements MetricsExporter {
       openTime,
       commits,
       commitFailures,
+      pollFailures,
       state
     );
   }
@@ -328,6 +336,7 @@ final class OtelMetrics implements MetricsExporter {
     long openNanos;
     long commits;
     long commitFailures;
+    long pollFailures;
 
     void add(final MetricsSnapshot m) {
       pauses += m.backpressure().pauses();
@@ -336,6 +345,7 @@ final class OtelMetrics implements MetricsExporter {
       openNanos += m.circuitBreaker().openTime().toNanos();
       commits += m.commits().succeeded();
       commitFailures += m.commits().failed();
+      pollFailures += m.pollFailures();
     }
 
     void add(final GroupTotals g) {
@@ -345,6 +355,7 @@ final class OtelMetrics implements MetricsExporter {
       openNanos += g.openNanos;
       commits += g.commits;
       commitFailures += g.commitFailures;
+      pollFailures += g.pollFailures;
     }
   }
 

@@ -20,21 +20,23 @@ import org.mockito.Mockito;
 
 class HttpHealthServerTest {
 
-  private static final HealthSnapshot HEALTHY = new HealthSnapshot(true, Set.of(), CircuitBreakerState.CLOSED);
+  private static final HealthSnapshot HEALTHY = new HealthSnapshot(true, Set.of(), CircuitBreakerState.CLOSED, false);
 
   @Test
   void aHealthyConsumerAnswers200WithItsSnapshot() throws Exception {
     final var snapshot = new HealthSnapshot(
       true,
       Set.of(PauseSource.CIRCUIT_BREAKER, PauseSource.MANUAL),
-      CircuitBreakerState.HALF_OPEN
+      CircuitBreakerState.HALF_OPEN,
+      false
     );
     try (final var server = started(() -> snapshot)) {
       final var response = send(server, "GET");
       assertEquals(200, response.statusCode());
       assertEquals("application/json; charset=utf-8", response.headers().firstValue("Content-Type").orElse(""));
       assertEquals(
-        "{\"healthy\": true, \"running\": true, \"pauseSources\": [\"manual\", \"circuit_breaker\"], \"circuitBreaker\": \"half_open\"}",
+        "{\"healthy\": true, \"running\": true, \"pauseSources\": [\"manual\", \"circuit_breaker\"], \"circuitBreaker\": \"half_open\", " +
+          "\"pollsFailing\": false}",
         response.body()
       );
     }
@@ -42,7 +44,7 @@ class HttpHealthServerTest {
 
   @Test
   void anOpenBreakerAnswers503() throws Exception {
-    final var snapshot = new HealthSnapshot(true, Set.of(PauseSource.CIRCUIT_BREAKER), CircuitBreakerState.OPEN);
+    final var snapshot = new HealthSnapshot(true, Set.of(PauseSource.CIRCUIT_BREAKER), CircuitBreakerState.OPEN, false);
     try (final var server = started(() -> snapshot)) {
       final var response = send(server, "GET");
       assertEquals(503, response.statusCode());
@@ -89,7 +91,7 @@ class HttpHealthServerTest {
 
   @Test
   void headAnswersLikeGetWithoutABody() throws Exception {
-    final var open = new HealthSnapshot(true, Set.of(PauseSource.CIRCUIT_BREAKER), CircuitBreakerState.OPEN);
+    final var open = new HealthSnapshot(true, Set.of(PauseSource.CIRCUIT_BREAKER), CircuitBreakerState.OPEN, false);
     try (final var healthy = started(() -> HEALTHY); final var unhealthy = started(() -> open)) {
       final var ok = send(healthy, "HEAD");
       assertEquals(200, ok.statusCode());

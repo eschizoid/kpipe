@@ -63,6 +63,7 @@ final class ConsumerCounters {
   private volatile Map<String, Long> lag = Map.of();
   private final LongAdder commitsSucceeded = new LongAdder();
   private final LongAdder commitsFailed = new LongAdder();
+  private final LongAdder pollsFailed = new LongAdder();
 
   ConsumerCounters() {
     this(System::nanoTime);
@@ -120,6 +121,11 @@ final class ConsumerCounters {
     };
   }
 
+  /// Counts a Kafka poll that threw.
+  void pollFailed() {
+    pollsFailed.increment();
+  }
+
   /// Replaces the lag with a fresh reading.
   ///
   /// @param lagByTopic per topic, the lag summed over the consumer's assigned partitions
@@ -164,7 +170,16 @@ final class ConsumerCounters {
       );
     }
     final var commits = new MetricsSnapshot.Commits(commitsSucceeded.sum(), commitsFailed.sum());
-    return new MetricsSnapshot(total(perTopic), perTopic, inFlight, lag, backpressure, circuitBreaker, commits);
+    return new MetricsSnapshot(
+      total(perTopic),
+      perTopic,
+      inFlight,
+      lag,
+      backpressure,
+      circuitBreaker,
+      commits,
+      pollsFailed.sum()
+    );
   }
 
   private static MetricsSnapshot.Records total(final Map<String, MetricsSnapshot.Records> perTopic) {

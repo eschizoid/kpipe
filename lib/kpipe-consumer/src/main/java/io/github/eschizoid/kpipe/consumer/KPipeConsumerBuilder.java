@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.apache.kafka.clients.consumer.*;
 import org.apache.kafka.clients.producer.*;
@@ -49,6 +50,8 @@ public final class KPipeConsumerBuilder {
   private OffsetManager builtWithOffsetManager;
   Supplier<Consumer<byte[], byte[]>> consumerProvider;
   Queue<ConsumerCommand> commandQueue = new ConcurrentLinkedQueue<>();
+  /// The clock that decides how long polls have been failing. A test seam.
+  LongSupplier pollFailureClock = System::nanoTime;
   ConsumerRebalanceListener rebalanceListener;
   KPipeProducer<byte[], byte[]> kpipeProducer;
 

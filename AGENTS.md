@@ -140,6 +140,7 @@ waits for the broker's ack, counts as processed or failed.
 | `kpipe.consumer.circuit_breaker.{trips,open_time}`                                     | counter                    |
 | `kpipe.consumer.circuit_breaker.state` (consumers per state)                           | up-down counter            |
 | `kpipe.consumer.offsets.{commits,commit_failures}` (default offset manager only)       | counter                    |
+| `kpipe.consumer.poll.failures`                                                         | counter                    |
 | `kpipe.schema_registry.cache.{hits,misses,size}` (via `KPipeOtel.schemaRegistryCache`) | counter / gauge            |
 
 Log-based fallback: `withMetricsLog(Duration)` writes one `key=value` line per interval to the
@@ -167,11 +168,12 @@ Log-based fallback: `withMetricsLog(Duration)` writes one `key=value` line per i
   state-flipped-before-command-queued race), then polls normally. Paused partitions fetch nothing, but the poll (a)
   keeps group membership alive — Kafka's pause+poll contract, which kills the silent `max.poll.interval.ms` eviction for
   ALL pause sources, and (b) bounds the iteration to `pollTimeout` so `tickBackpressure` re-evaluates on a fixed
-  cadence. Records slipping through a mid-poll rebalance are processed, never dropped (positions already advanced;
-  dropping would lose data on commit). Resume latency is ≤ `pollTimeout` (100ms default) rather than an instant unpark;
-  the remaining unparks (pause and resume edges, `close`) are best-effort latency nudges for the teardown-drain
-  `parkNanos` path, and `wakeIfBackpressureDrained` ends an in-flight backpressure wait early (see the load-drop
-  callback below).
+  cadence. A failed poll is the exception: the loop then waits up to 10 seconds, in short parks that check
+  `isRunning()`, before it polls again. Records slipping through a mid-poll rebalance are processed, never dropped
+  (positions already advanced; dropping would lose data on commit). Resume latency is ≤ `pollTimeout` (100ms default)
+  rather than an instant unpark; the remaining unparks (pause and resume edges, `close`) are best-effort latency nudges
+  for the teardown-drain `parkNanos` path, and `wakeIfBackpressureDrained` ends an in-flight backpressure wait early
+  (see the load-drop callback below).
 - **Pipeline null handling.** A null, empty or too-short record value throws `MalformedRecordException` (not retried)
   with a message naming which. Null `process()` result is intentional filtering — mark offset processed, count as
   success, no error.

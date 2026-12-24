@@ -10,16 +10,25 @@ import java.util.Set;
 /// pause sources from just before it; `pauseSources` itself comes from a single read and is never
 /// torn.
 ///
-/// [#healthy()] is the value a liveness or readiness probe should serve. A consumer paused by its
-/// circuit breaker is running but not healthy, since the breaker pauses consumption because
-/// downstream is failing; a manual or backpressure pause is normal flow control and leaves it
-/// healthy. How much work is in flight is a load figure, not a health fact, so it lives in
+/// [#healthy()] says whether the consumer can do its job, for alerts and readiness probes. A
+/// consumer paused by its circuit breaker is running but not healthy, since the breaker pauses
+/// consumption because downstream is failing, and neither is one whose polls keep failing; a manual
+/// or backpressure pause is normal flow control and leaves it healthy. A restart fixes neither
+/// cause, so a liveness probe should serve [#running()]. How much work is in flight is a load
+/// figure, not a health fact, so it lives in
 /// [MetricsSnapshot#inFlight()].
 ///
 /// @param running        the consumer has started and is not shutting down, paused or not
 /// @param pauseSources   the sources holding a pause, in declaration order; empty when not paused
 /// @param circuitBreaker the circuit breaker's state; `CLOSED` when no breaker is configured
-public record HealthSnapshot(boolean running, Set<PauseSource> pauseSources, CircuitBreakerState circuitBreaker) {
+/// @param pollsFailing   Kafka polls have been failing for 30 seconds or more, so at least one
+///     topic is not consumed; the consumer keeps retrying
+public record HealthSnapshot(
+  boolean running,
+  Set<PauseSource> pauseSources,
+  CircuitBreakerState circuitBreaker,
+  boolean pollsFailing
+) {
   /// Copies `pauseSources` into an unmodifiable set that keeps declaration order.
   ///
   /// @throws NullPointerException if `pauseSources` or `circuitBreaker` is null
@@ -34,8 +43,9 @@ public record HealthSnapshot(boolean running, Set<PauseSource> pauseSources, Cir
     return !pauseSources.isEmpty();
   }
 
-  /// @return `true` when the consumer is running and its circuit breaker is not `OPEN`
+  /// @return `true` when the consumer is running, its circuit breaker is not `OPEN` and its polls
+  ///     are not failing
   public boolean healthy() {
-    return running && circuitBreaker != CircuitBreakerState.OPEN;
+    return running && circuitBreaker != CircuitBreakerState.OPEN && !pollsFailing;
   }
 }

@@ -123,26 +123,27 @@ KPipe.json("orders", props)
 
 ## `Handle` — lifecycle
 
-| Method                         | Semantics                                                                                                                                                                                |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `health()`                     | A `HealthSnapshot`: whether the consumer runs, which `PauseSource`s hold a pause, and the circuit breaker state, each read once. `health().healthy()` is the liveness answer; see below. |
-| `metrics()`                    | A `MetricsSnapshot`: record counts in total and per topic, in-flight, backpressure and circuit breaker figures, and offset commits.                                                      |
-| `awaitShutdown()`              | Blocks indefinitely until the consumer stops (throws `InterruptedException`).                                                                                                            |
-| `awaitShutdown(Duration)`      | Bounded wait; returns whether the consumer stopped.                                                                                                                                      |
-| `shutdownGracefully(Duration)` | Pauses, waits up to the timeout for dispatched records, then closes, which flushes batch buffers. Returns `true` only when nothing is left in flight after close.                        |
-| `close()`                      | `shutdownGracefully(Duration.ofSeconds(5))`. `Handle` is `AutoCloseable`, so try-with-resources gives you a bounded graceful shutdown by default.                                        |
-| `topKeyQueueDepths(int n)`     | `KEY_ORDERED` diagnostics: the `n` deepest per-key queues, deepest first (empty list in other modes; a `null` Kafka key appears as a `null` entry key).                                  |
+| Method                         | Semantics                                                                                                                                                                                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `health()`                     | A `HealthSnapshot`: whether the consumer runs, which `PauseSource`s hold a pause, the circuit breaker state, and whether Kafka polls keep failing, each read once. `health().healthy()` is the answer for alerts and readiness probes; see below. |
+| `metrics()`                    | A `MetricsSnapshot`: record counts in total and per topic, in-flight, backpressure and circuit breaker figures, and offset commits.                                                                                                               |
+| `awaitShutdown()`              | Blocks indefinitely until the consumer stops (throws `InterruptedException`).                                                                                                                                                                     |
+| `awaitShutdown(Duration)`      | Bounded wait; returns whether the consumer stopped.                                                                                                                                                                                               |
+| `shutdownGracefully(Duration)` | Pauses, waits up to the timeout for dispatched records, then closes, which flushes batch buffers. Returns `true` only when nothing is left in flight after close.                                                                                 |
+| `close()`                      | `shutdownGracefully(Duration.ofSeconds(5))`. `Handle` is `AutoCloseable`, so try-with-resources gives you a bounded graceful shutdown by default.                                                                                                 |
+| `topKeyQueueDepths(int n)`     | `KEY_ORDERED` diagnostics: the `n` deepest per-key queues, deepest first (empty list in other modes; a `null` Kafka key appears as a `null` entry key).                                                                                           |
 
 `HealthSnapshot` answers the probe question; how much work is in flight is a load figure and lives in
 `MetricsSnapshot.inFlight()`.
 
-| Component / method | Meaning                                                                                                     |
-| ------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `running()`        | The consumer has started and is not shutting down, paused or not.                                           |
-| `pauseSources()`   | The `PauseSource`s holding a pause: `MANUAL`, `BACKPRESSURE`, `CIRCUIT_BREAKER`; empty when not paused.     |
-| `paused()`         | At least one source holds a pause.                                                                          |
-| `circuitBreaker()` | `CLOSED`, `OPEN` or `HALF_OPEN`; `CLOSED` when no breaker is configured.                                    |
-| `healthy()`        | `running()` and the breaker is not `OPEN`. A manual or backpressure pause is normal flow and stays healthy. |
+| Component / method | Meaning                                                                                                                                  |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `running()`        | The consumer has started and is not shutting down, paused or not.                                                                        |
+| `pauseSources()`   | The `PauseSource`s holding a pause: `MANUAL`, `BACKPRESSURE`, `CIRCUIT_BREAKER`; empty when not paused.                                  |
+| `paused()`         | At least one source holds a pause.                                                                                                       |
+| `circuitBreaker()` | `CLOSED`, `OPEN` or `HALF_OPEN`; `CLOSED` when no breaker is configured.                                                                 |
+| `pollsFailing()`   | Kafka polls have been failing for 30 seconds or more. The consumer keeps retrying and recovers by itself.                                |
+| `healthy()`        | `running()`, the breaker is not `OPEN` and Kafka polls are not failing. A manual or backpressure pause is normal flow and stays healthy. |
 
 `start()` does not block; the consumer runs on its own (non-daemon) thread, so the process stays alive until you close
 the handle or the JVM receives a shutdown signal. Keep the `Handle` — the recommended shape is try-with-resources plus

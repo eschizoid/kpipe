@@ -65,7 +65,9 @@ final class MetricsLog {
       " offsets.commits=" +
       m.commits().succeeded() +
       " offsets.commit_failures=" +
-      m.commits().failed()
+      m.commits().failed() +
+      " poll.failures=" +
+      m.pollFailures()
     );
   }
 

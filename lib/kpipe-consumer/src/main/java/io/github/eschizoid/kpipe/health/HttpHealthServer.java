@@ -21,7 +21,8 @@ import java.util.stream.Collectors;
 /// as JSON:
 ///
 /// ```json
-/// {"healthy": true, "running": true, "pauseSources": ["backpressure"], "circuitBreaker": "closed"}
+/// {"healthy": true, "running": true, "pauseSources": ["backpressure"], "circuitBreaker": "closed",
+///  "pollsFailing": false}
 /// ```
 ///
 /// Enum values are lowercase, as in the OpenTelemetry attributes and the metrics log line. A
@@ -159,11 +160,12 @@ public final class HttpHealthServer implements AutoCloseable {
       .stream()
       .map(source -> "\"" + lower(source) + "\"")
       .collect(Collectors.joining(", ", "[", "]"));
-    return "{\"healthy\": %b, \"running\": %b, \"pauseSources\": %s, \"circuitBreaker\": \"%s\"}".formatted(
+    return "{\"healthy\": %b, \"running\": %b, \"pauseSources\": %s, \"circuitBreaker\": \"%s\", \"pollsFailing\": %b}".formatted(
       snapshot.healthy(),
       snapshot.running(),
       sources,
-      lower(snapshot.circuitBreaker())
+      lower(snapshot.circuitBreaker()),
+      snapshot.pollsFailing()
     );
   }
 

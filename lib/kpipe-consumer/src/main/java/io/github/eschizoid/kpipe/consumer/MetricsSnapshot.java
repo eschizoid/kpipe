@@ -29,6 +29,7 @@ import java.util.Objects;
 /// @param backpressure how often and how long backpressure paused consumption
 /// @param circuitBreaker how often and how long the circuit breaker stopped consumption
 /// @param commits how many offset commits the default offset manager made and how many failed
+/// @param pollFailures Kafka polls that threw; the consumer retries them after a growing delay
 public record MetricsSnapshot(
   Records records,
   Map<String, Records> topics,
@@ -36,7 +37,8 @@ public record MetricsSnapshot(
   Map<String, Long> lagByTopic,
   Backpressure backpressure,
   CircuitBreaker circuitBreaker,
-  Commits commits
+  Commits commits,
+  long pollFailures
 ) {
   /// Copies `topics` and rejects null parts.
   public MetricsSnapshot {
@@ -59,7 +61,8 @@ public record MetricsSnapshot(
       Map.of(),
       new Backpressure(0, Duration.ZERO),
       new CircuitBreaker(0, Duration.ZERO),
-      new Commits(0, 0)
+      new Commits(0, 0),
+      0
     );
   }
 
