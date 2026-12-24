@@ -154,8 +154,7 @@ final class OffsetLedger {
   /// @param partitions the partitions to forget
   void removePartitions(final Collection<TopicPartition> partitions) {
     partitions.forEach(partition -> {
-      // markProcessed writes the highest-processed mark only while the pending window exists,
-      // so
+      // markProcessed writes the mark only while the pending window exists, so
       // no mark can land after this.
       pendingOffsets.compute(partition, (_, _) -> {
         highestProcessedOffsets.remove(partition);

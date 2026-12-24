@@ -25,9 +25,7 @@ class OffsetLedgerConcurrencyTest {
     final var passed = new AtomicLong();
     final var reader = Thread.ofPlatform().start(() -> {
       while (running.get()) {
-        // Every record below this one has finished, so a frontier read afterwards may
-        // reach it, and
-        // anything above it only once it has moved on.
+        // Read after the frontier, so the bound can only be too high, never too low.
         final var frontier = ledger.frontier(PARTITION).orElse(0L);
         if (frontier > firstUnfinished.get()) passed.incrementAndGet();
       }
