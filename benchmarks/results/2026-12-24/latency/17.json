@@ -1,0 +1,29 @@
+{
+  "harness": "PerRecordLatencyHarness",
+  "timestamp": "2026-12-24T15:36:27.935158204Z",
+  "commit": "1bdcb251abe8d9e45d735994ecc99465e7811c65",
+  "jdk": "25.0.5.1+2-LTS",
+  "cpus": 4,
+  "warmupSeconds": 60,
+  "measuredSeconds": 60,
+  "seed": 17,
+  "latencyUnit": "nanoseconds",
+  "results": [
+    {"arm": "kpipeSequential", "ratePerSecond": 500, "workMicros": 10000, "keys": 1000, "keptUp": false, "processedPerSecond": 98.9},
+    {"arm": "kpipeParallel", "ratePerSecond": 500, "workMicros": 1000, "keys": 1000, "keptUp": true, "samples": 30000, "mean": 1553006, "p50": 1528570, "p95": 1702454, "p99": 1845182, "p999": 3951864, "max": 10999135, "p50FirstHalf": 1525542, "p50SecondHalf": 1531448},
+    {"arm": "kpipeParallel", "ratePerSecond": 500, "workMicros": 10000, "keys": 1000, "keptUp": true, "samples": 30000, "mean": 10554905, "p50": 10528984, "p95": 10700828, "p99": 10868891, "p999": 13105293, "max": 21256462, "p50FirstHalf": 10529718, "p50SecondHalf": 10528339},
+    {"arm": "kpipeKeyOrdered", "ratePerSecond": 500, "workMicros": 10000, "keys": 1000, "keptUp": true, "samples": 30000, "mean": 10576352, "p50": 10525747, "p95": 10704630, "p99": 10932723, "p999": 18995455, "max": 23277109, "p50FirstHalf": 10522341, "p50SecondHalf": 10529385},
+    {"arm": "rawVirtualThreads", "ratePerSecond": 500, "workMicros": 1000, "keys": 1000, "keptUp": true, "samples": 30000, "mean": 1519646, "p50": 1500763, "p95": 1636496, "p99": 1751455, "p999": 3705133, "max": 16600989, "p50FirstHalf": 1503339, "p50SecondHalf": 1498202},
+    {"arm": "kpipeKeyOrdered", "ratePerSecond": 500, "workMicros": 1000, "keys": 1000, "keptUp": true, "samples": 30000, "mean": 1549565, "p50": 1524516, "p95": 1690792, "p99": 1832311, "p999": 4445047, "max": 14384043, "p50FirstHalf": 1524480, "p50SecondHalf": 1524581},
+    {"arm": "kpipeParallel", "ratePerSecond": 500, "workMicros": 0, "keys": 1000, "keptUp": true, "samples": 30000, "mean": 467955, "p50": 445969, "p95": 608746, "p99": 735150, "p999": 2243380, "max": 11269918, "p50FirstHalf": 446669, "p50SecondHalf": 445263},
+    {"arm": "kpipeKeyOrdered", "ratePerSecond": 500, "workMicros": 10000, "keys": 10, "keptUp": true, "samples": 30000, "mean": 15670548, "p50": 10844430, "p95": 31774537, "p99": 44857849, "p999": 62506339, "max": 79802497, "p50FirstHalf": 10821154, "p50SecondHalf": 10898492},
+    {"arm": "rawVirtualThreads", "ratePerSecond": 500, "workMicros": 0, "keys": 1000, "keptUp": true, "samples": 30000, "mean": 458827, "p50": 436867, "p95": 579244, "p99": 703390, "p999": 2698590, "max": 14210701, "p50FirstHalf": 432863, "p50SecondHalf": 441067},
+    {"arm": "rawVirtualThreads", "ratePerSecond": 500, "workMicros": 10000, "keys": 10, "keptUp": true, "samples": 30000, "mean": 10530538, "p50": 10506099, "p95": 10648459, "p99": 10773570, "p999": 13872759, "max": 26267339, "p50FirstHalf": 10507747, "p50SecondHalf": 10504076},
+    {"arm": "kpipeSequential", "ratePerSecond": 500, "workMicros": 10000, "keys": 10, "keptUp": false, "processedPerSecond": 98.9},
+    {"arm": "kpipeParallel", "ratePerSecond": 500, "workMicros": 10000, "keys": 10, "keptUp": true, "samples": 30000, "mean": 10553417, "p50": 10523928, "p95": 10689591, "p99": 10817255, "p999": 14456722, "max": 32033306, "p50FirstHalf": 10524238, "p50SecondHalf": 10523505},
+    {"arm": "kpipeKeyOrdered", "ratePerSecond": 500, "workMicros": 0, "keys": 1000, "keptUp": true, "samples": 30000, "mean": 473854, "p50": 449553, "p95": 613174, "p99": 744025, "p999": 2626698, "max": 14039806, "p50FirstHalf": 448890, "p50SecondHalf": 450351},
+    {"arm": "kpipeSequential", "ratePerSecond": 500, "workMicros": 1000, "keys": 1000, "keptUp": true, "samples": 30000, "mean": 2302759, "p50": 1851605, "p95": 4423438, "p99": 6315688, "p999": 15264919, "max": 45069441, "p50FirstHalf": 1847190, "p50SecondHalf": 1856561},
+    {"arm": "kpipeSequential", "ratePerSecond": 500, "workMicros": 0, "keys": 1000, "keptUp": true, "samples": 30000, "mean": 456040, "p50": 430959, "p95": 588606, "p99": 717039, "p999": 2972843, "max": 21810035, "p50FirstHalf": 431850, "p50SecondHalf": 430136},
+    {"arm": "rawVirtualThreads", "ratePerSecond": 500, "workMicros": 10000, "keys": 1000, "keptUp": true, "samples": 30000, "mean": 10529147, "p50": 10509885, "p95": 10655201, "p99": 10779344, "p999": 12534895, "max": 17523001, "p50FirstHalf": 10509268, "p50SecondHalf": 10510617}
+  ]
+}
