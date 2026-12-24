@@ -4,13 +4,17 @@ import io.github.eschizoid.kpipe.tracing.Tracer;
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import org.apache.kafka.clients.consumer.ConsumerInterceptor;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.clients.producer.ProducerInterceptor;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
@@ -47,12 +51,13 @@ public class KPipeProducer<K, V> implements AutoCloseable {
   /// Builder for creating and configuring [KPipeProducer] instances.
   ///
   /// Either [#withProducer(Producer)] or [#withProperties(Properties)] must be
-  /// called before [#build()]. When properties are provided, only the connection, security,
-  /// and serialization keys are forwarded to the underlying Kafka producer.
+  /// called before [#build()].
   ///
   /// @param <K> the type of keys in the produced records
   /// @param <V> the type of values in the produced records
   public static class Builder<K, V> {
+
+    private static final String INTERCEPTORS = "interceptor.classes";
 
     private Builder() {}
 
@@ -61,9 +66,11 @@ public class KPipeProducer<K, V> implements AutoCloseable {
 
     /// Sets the properties used to create the underlying Kafka producer.
     ///
-    /// All properties are forwarded as-is. `ByteArraySerializer` is set for key and
-    /// value unless explicit serializers are already present. If a `client.id` is present,
-    /// `"-producer"` is appended to distinguish the producer from the consumer.
+    /// The properties are forwarded as they are, with three exceptions. `ByteArraySerializer` is
+    /// set for key and value unless explicit serializers are already present. If a `client.id` is
+    /// present, `"-producer"` is appended to distinguish the producer from the consumer. Consumer
+    /// interceptors are left out of `interceptor.classes`, a name both clients use and a producer
+    /// cannot start with.
     ///
     /// @param props the Kafka producer properties (or consumer properties to derive from)
     /// @return this builder instance for method chaining
@@ -103,9 +110,42 @@ public class KPipeProducer<K, V> implements AutoCloseable {
         "client.id",
         producerProps.getProperty("client.id") + "-producer"
       );
+      producerProps.computeIfPresent(INTERCEPTORS, (_, configured) -> producerInterceptors(configured));
       producerProps.putIfAbsent("key.serializer", ByteArraySerializer.class.getName());
       producerProps.putIfAbsent("value.serializer", ByteArraySerializer.class.getName());
       return producerProps;
+    }
+
+    /// The configured interceptors without those only a consumer can use, or `null` when none are
+    /// left. The setting is a comma-separated string or a list of names and classes.
+    private static List<?> producerInterceptors(final Object configured) {
+      final List<?> all =
+        configured instanceof final List<?> list
+          ? list
+          : Arrays.stream(configured.toString().split(","))
+              .map(String::trim)
+              .filter(name -> !name.isEmpty())
+              .toList();
+      final var usable = all
+        .stream()
+        .filter(interceptor -> !isConsumerOnly(interceptor))
+        .toList();
+      return usable.isEmpty() ? null : usable;
+    }
+
+    /// A class that cannot be loaded is not consumer-only: Kafka reports it when the producer is
+    /// created, as it would for any other wrong name.
+    private static boolean isConsumerOnly(final Object interceptor) {
+      try {
+        final var loader = Thread.currentThread().getContextClassLoader();
+        final var type =
+          interceptor instanceof final Class<?> known
+            ? known
+            : Class.forName(interceptor.toString(), false, loader != null ? loader : Builder.class.getClassLoader());
+        return ConsumerInterceptor.class.isAssignableFrom(type) && !ProducerInterceptor.class.isAssignableFrom(type);
+      } catch (final ClassNotFoundException | LinkageError e) {
+        return false;
+      }
     }
   }
 

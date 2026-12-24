@@ -6,15 +6,23 @@ import static org.mockito.Mockito.*;
 
 import io.github.eschizoid.kpipe.tracing.Tracer;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicLong;
+import org.apache.kafka.clients.consumer.ConsumerInterceptor;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.clients.producer.ProducerInterceptor;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Headers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -446,5 +454,74 @@ class KPipeProducerTest {
 
     assertEquals("my-app", userProps.getProperty("client.id"), "source Properties must not be mutated");
     assertNull(userProps.getProperty("key.serializer"), "source Properties must not be mutated");
+  }
+
+  public static final class ConsumerOnly implements ConsumerInterceptor<byte[], byte[]> {
+
+    @Override
+    public ConsumerRecords<byte[], byte[]> onConsume(final ConsumerRecords<byte[], byte[]> records) {
+      return records;
+    }
+
+    @Override
+    public void onCommit(final Map<TopicPartition, OffsetAndMetadata> offsets) {}
+
+    @Override
+    public void close() {}
+
+    @Override
+    public void configure(final Map<String, ?> configs) {}
+  }
+
+  public static final class ProducerOnly implements ProducerInterceptor<byte[], byte[]> {
+
+    @Override
+    public ProducerRecord<byte[], byte[]> onSend(final ProducerRecord<byte[], byte[]> record) {
+      return record;
+    }
+
+    @Override
+    public void onAcknowledgement(final RecordMetadata metadata, final Exception exception) {}
+
+    @Override
+    public void close() {}
+
+    @Override
+    public void configure(final Map<String, ?> configs) {}
+  }
+
+  /// A dead-letter or `toKafka` producer is built from the consumer's properties. Both clients call
+  /// the setting `interceptor.classes`, and neither can use the other's.
+  @Test
+  void aProducerFromConsumerPropertiesLeavesOutConsumerInterceptors() {
+    final var props = new Properties();
+    props.put("bootstrap.servers", "localhost:9092");
+    props.put("interceptor.classes", ConsumerOnly.class.getName());
+
+    assertDoesNotThrow(() -> KPipeProducer.<byte[], byte[]>builder().withProperties(props).build().close());
+    assertEquals(ConsumerOnly.class.getName(), props.get("interceptor.classes"), "the consumer keeps its own");
+  }
+
+  @Test
+  void aProducerKeepsItsOwnInterceptorsHoweverTheyAreNamed() {
+    final var both = ConsumerOnly.class.getName() + " , " + ProducerOnly.class.getName();
+    for (final Object value : List.of(both, List.of(ConsumerOnly.class, ProducerOnly.class.getName()))) {
+      final var props = new Properties();
+      props.put("interceptor.classes", value);
+
+      final var kept = KPipeProducer.Builder.buildProducerProperties(props).get("interceptor.classes");
+
+      assertEquals(List.of(ProducerOnly.class.getName()), kept);
+    }
+  }
+
+  /// Kafka reports a class it cannot find; leaving it out would hide the mistake.
+  @Test
+  void anInterceptorThatDoesNotExistIsStillReported() {
+    final var props = new Properties();
+    props.put("bootstrap.servers", "localhost:9092");
+    props.put("interceptor.classes", "com.example.Missing");
+
+    assertThrows(KafkaException.class, () -> KPipeProducer.<byte[], byte[]>builder().withProperties(props).build());
   }
 }
