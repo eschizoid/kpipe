@@ -1,9 +1,11 @@
 package io.github.eschizoid.kpipe.consumer;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.TreeSet;
+import java.util.stream.LongStream;
 import net.jqwik.api.Arbitraries;
 import net.jqwik.api.Arbitrary;
 import net.jqwik.api.Combinators;
@@ -12,181 +14,151 @@ import net.jqwik.api.Property;
 import net.jqwik.api.Provide;
 import org.junit.jupiter.api.Test;
 
-/// Unit + property coverage for `PendingOffsetSet`, the sorted primitive-`long` window that
-/// replaced `ConcurrentSkipListSet<Long>` as the per-partition pending-offset structure.
-///
-/// The deterministic tests pin the shift/compaction/growth edge cases of the head/tail window;
-/// the jqwik property drives randomized add/remove sequences against a `TreeSet<Long>` oracle and
-/// asserts every observable (`add`/`remove` return values, `size`, `isEmpty`, `firstOrNull`,
-/// `lastOrNull`) matches the reference set after every operation.
+/// The deterministic tests fix the edges of the array window: shifting, growing and compacting. The
+/// property runs random batches against a `TreeSet<Long>` and compares everything observable after
+/// each step.
 class PendingOffsetSetTest {
 
   @Test
-  void emptySetObservables() {
+  void anEmptySetHasNothingToReportOrRemove() {
     final var set = new PendingOffsetSet();
-    assertTrue(set.isEmpty());
-    assertEquals(0, set.size());
-    assertNull(set.firstOrNull());
-    assertNull(set.lastOrNull());
-    assertFalse(set.remove(42L));
+
+    assertHolds(set);
+    assertEquals(OptionalLong.empty(), remove(set, 42L));
   }
 
   @Test
-  void inlineModeSpillsToArrayOnSecondDistinctOffset() {
-    final var set = new PendingOffsetSet();
-    // Inline mode: one element, no array.
-    assertTrue(set.add(100L));
-    assertEquals(100L, set.firstOrNull());
-    assertEquals(100L, set.lastOrNull());
-    assertFalse(set.add(100L));
-    // Spill with the new value below the inline one — order must hold either way.
-    assertTrue(set.add(50L));
-    assertEquals(2, set.size());
-    assertEquals(50L, set.firstOrNull());
-    assertEquals(100L, set.lastOrNull());
-    // Inline remove path: drain a fresh inline set completely.
-    final var inline = new PendingOffsetSet();
-    inline.add(7L);
-    assertFalse(inline.remove(8L));
-    assertTrue(inline.remove(7L));
-    assertTrue(inline.isEmpty());
-    assertFalse(inline.remove(7L));
+  void addingAnOffsetTwiceKeepsOne() {
+    final var set = setOf(100L, 200L, 300L);
+    set.add(100L);
+    set.add(200L);
+    set.add(300L);
+
+    assertHolds(set, 100L, 200L, 300L);
   }
 
   @Test
-  void addDuplicateReturnsFalseAndDoesNotGrow() {
+  void anOffsetBelowTheOthersOrBetweenThemIsPutInOrder() {
     final var set = new PendingOffsetSet();
-    assertTrue(set.add(100L));
-    assertFalse(set.add(100L));
-    assertEquals(1, set.size());
+    for (var i = 63L; i >= 0; i -= 2) set.add(i);
+    for (var i = 0L; i < 64; i += 2) set.add(i);
+
+    assertHolds(set, LongStream.range(0, 64).toArray());
   }
 
   @Test
-  void monotonicAppendThenInOrderRemoval() {
+  void anInsertIntoAFullArrayWithRoomAtTheFrontKeepsTheOrder() {
     final var set = new PendingOffsetSet();
-    for (var i = 0L; i < 100L; i++) assertTrue(set.add(i));
-    assertEquals(100, set.size());
-    assertEquals(0L, set.firstOrNull());
-    assertEquals(99L, set.lastOrNull());
-    for (var i = 0L; i < 100L; i++) {
-      assertTrue(set.remove(i));
-      assertEquals(i == 99L ? null : i + 1, set.firstOrNull());
-    }
-    assertTrue(set.isEmpty());
+    for (var i = 0L; i < 32; i += 2) set.add(i);
+    remove(set, LongStream.range(0, 20).toArray());
+    set.add(25L);
+
+    assertHolds(set, 20L, 22L, 24L, 25L, 26L, 28L, 30L);
   }
 
   @Test
-  void prependBelowCurrentLowest() {
-    final var set = new PendingOffsetSet();
-    // Fill forward so head has no slack, then insert below the lowest — exercises the
-    // shift-right prepend path (head == 0) and, once full, growth from the prepend path.
-    for (var i = 10L; i < 20L; i++) set.add(i);
-    for (var i = 9L; i >= 0L; i--) assertTrue(set.add(i));
-    assertEquals(20, set.size());
-    assertEquals(0L, set.firstOrNull());
-    assertEquals(19L, set.lastOrNull());
+  void aBatchRemovesWhatIsPresentAndReportsTheHighest() {
+    final var set = setOf(10L, 11L, 12L, 13L, 14L, 15L);
+
+    assertEquals(OptionalLong.of(14L), remove(set, 5L, 11L, 11L, 12L, 14L, 99L));
+    assertHolds(set, 10L, 13L, 15L);
   }
 
   @Test
-  void middleInsertsBothShiftDirections() {
-    final var set = new PendingOffsetSet();
-    // Evens first, then odds: every odd insert lands mid-window and picks the cheaper shift.
-    for (var i = 0L; i < 64L; i += 2) set.add(i);
-    for (var i = 1L; i < 64L; i += 2) assertTrue(set.add(i));
-    assertEquals(64, set.size());
-    for (var i = 0L; i < 64L; i++) {
-      assertEquals(i, set.firstOrNull());
-      assertTrue(set.remove(i));
-    }
-    assertTrue(set.isEmpty());
+  void aBatchWithNothingPresentChangesNothing() {
+    final var set = setOf(10L, 20L, 30L);
+
+    assertEquals(OptionalLong.empty(), remove(set, 5L));
+    assertEquals(OptionalLong.empty(), remove(set, 15L, 25L));
+    assertEquals(OptionalLong.empty(), remove(set, 35L));
+    assertHolds(set, 10L, 20L, 30L);
   }
 
   @Test
-  void middleRemovalsBothShiftDirections() {
-    final var set = new PendingOffsetSet();
-    for (var i = 0L; i < 32L; i++) set.add(i);
-    // Remove just above the head (cheap left shift) and just below the tail (cheap right shift).
-    assertTrue(set.remove(1L));
-    assertTrue(set.remove(30L));
-    // And dead-center removals from both halves.
-    assertTrue(set.remove(15L));
-    assertTrue(set.remove(16L));
-    assertEquals(28, set.size());
-    assertEquals(0L, set.firstOrNull());
-    assertEquals(31L, set.lastOrNull());
-    assertFalse(set.remove(15L));
+  void onlyTheFirstElementsOfTheBatchCount() {
+    final var set = setOf(1L, 2L, 3L);
+
+    assertEquals(OptionalLong.of(1L), set.removeAll(new long[] { 1L, 2L, 3L }, 1));
+    assertHolds(set, 2L, 3L);
   }
 
   @Test
-  void headSlackIsCompactedInsteadOfGrowing() {
-    final var set = new PendingOffsetSet();
-    // Rolling window: append one, remove the lowest — head advances forever. Compaction must
-    // reuse the freed head slack instead of growing without bound.
-    set.add(0L);
-    for (var i = 1L; i < 10_000L; i++) {
-      assertTrue(set.add(i));
-      assertTrue(set.remove(i - 1));
-      assertEquals(1, set.size());
-      assertEquals(i, set.firstOrNull());
+  void aSetThatWasEmptiedCanBeUsedAgain() {
+    final var set = setOf(1L, 2L);
+    remove(set, 1L, 2L);
+    assertHolds(set);
+
+    set.add(1L);
+    assertHolds(set, 1L);
+  }
+
+  @Test
+  void aWindowThatMovesForwardStaysCorrect() {
+    final var set = setOf(0L, 1L, 2L);
+    for (var i = 3L; i < 10_000; i++) {
+      set.add(i);
+      assertEquals(OptionalLong.of(i - 3), remove(set, i - 3));
+      assertHolds(set, i - 2, i - 1, i);
     }
   }
 
   @Test
-  void removeOutsideWindowReturnsFalse() {
-    final var set = new PendingOffsetSet();
-    set.add(10L);
-    set.add(20L);
-    assertFalse(set.remove(5L)); // below the window
-    assertFalse(set.remove(25L)); // above the window
-    assertFalse(set.remove(15L)); // inside the window but absent
-    assertEquals(2, set.size());
+  void negativeOffsetsAreOrderedToo() {
+    assertHolds(setOf(3L, -1L, -5L), -5L, -1L, 3L);
   }
 
-  @Test
-  void negativeOffsetsAreSupported() {
-    // The bench warm-up path tracks offset -1; the structure must not assume non-negative values.
-    final var set = new PendingOffsetSet();
-    assertTrue(set.add(-1L));
-    assertTrue(set.add(-5L));
-    assertTrue(set.add(3L));
-    assertEquals(-5L, set.firstOrNull());
-    assertEquals(3L, set.lastOrNull());
-    assertTrue(set.remove(-5L));
-    assertEquals(-1L, set.firstOrNull());
-  }
+  private record Step(boolean add, List<Long> offsets) {}
 
-  /// A single generated operation: add or remove a given offset.
-  private record Op(boolean add, long offset) {}
-
+  /// A small range of offsets makes duplicates and absent offsets common, and up to 200 steps of up
+  /// to 40 offsets make the array grow and compact.
   @Provide
-  Arbitrary<List<Op>> operationSequences() {
-    // A small offset space forces duplicate adds, absent removes, window re-use, and both shift
-    // directions; long sequences push the structure through growth and compaction.
-    final var offsets = Arbitraries.longs().between(0L, 48L);
-    final var kinds = Arbitraries.of(true, false);
-    final Arbitrary<Op> ops = Combinators.combine(kinds, offsets).as(Op::new);
-    return ops.list().ofMinSize(1).ofMaxSize(300);
+  Arbitrary<List<Step>> steps() {
+    final var offsets = Arbitraries.longs().between(0L, 200L).list().ofMinSize(1).ofMaxSize(40);
+    return Combinators.combine(Arbitraries.of(true, false), offsets).as(Step::new).list().ofMinSize(1).ofMaxSize(200);
   }
 
   @Property(tries = 500)
-  void behavesExactlyLikeASortedLongSet(@ForAll("operationSequences") final List<Op> ops) {
+  void behavesLikeASortedSet(@ForAll("steps") final List<Step> steps) {
     final var set = new PendingOffsetSet();
-    final var oracle = new TreeSet<Long>();
+    final var expected = new TreeSet<Long>();
 
-    for (final var op : ops) {
-      if (op.add()) {
-        assertEquals(oracle.add(op.offset()), set.add(op.offset()), "add(%d) return value".formatted(op.offset()));
+    for (final var step : steps) {
+      if (step.add()) {
+        step.offsets().forEach(set::add);
+        expected.addAll(step.offsets());
       } else {
-        assertEquals(
-          oracle.remove(op.offset()),
-          set.remove(op.offset()),
-          "remove(%d) return value".formatted(op.offset())
-        );
+        final var highest = step.offsets().stream().filter(expected::contains).mapToLong(Long::longValue).max();
+        assertEquals(highest, remove(set, step.offsets().stream().mapToLong(Long::longValue).sorted().toArray()));
+        step.offsets().forEach(expected::remove);
       }
-      assertEquals(oracle.size(), set.size(), "size");
-      assertEquals(oracle.isEmpty(), set.isEmpty(), "isEmpty");
-      assertEquals(oracle.isEmpty() ? null : oracle.first(), set.firstOrNull(), "firstOrNull");
-      assertEquals(oracle.isEmpty() ? null : oracle.last(), set.lastOrNull(), "lastOrNull");
+      assertEquals(expected.size(), set.size());
+      assertEquals(expected.stream().mapToLong(Long::longValue).min(), set.lowest());
+      assertEquals(expected.stream().mapToLong(Long::longValue).max(), set.highest());
     }
+    assertHolds(set, expected.stream().mapToLong(Long::longValue).toArray());
+  }
+
+  private static PendingOffsetSet setOf(final long... offsets) {
+    final var set = new PendingOffsetSet();
+    for (final var offset : offsets) set.add(offset);
+    return set;
+  }
+
+  private static OptionalLong remove(final PendingOffsetSet set, final long... sorted) {
+    return set.removeAll(sorted, sorted.length);
+  }
+
+  /// Checks the whole content by taking the lowest offset out until nothing is left, and puts it
+  /// back.
+  private static void assertHolds(final PendingOffsetSet set, final long... offsets) {
+    assertEquals(offsets.length, set.size());
+    for (final var offset : offsets) {
+      assertEquals(OptionalLong.of(offset), set.lowest());
+      assertEquals(OptionalLong.of(offsets[offsets.length - 1]), set.highest());
+      remove(set, offset);
+    }
+    assertEquals(OptionalLong.empty(), set.lowest());
+    assertEquals(OptionalLong.empty(), set.highest());
+    for (final var offset : offsets) set.add(offset);
   }
 }

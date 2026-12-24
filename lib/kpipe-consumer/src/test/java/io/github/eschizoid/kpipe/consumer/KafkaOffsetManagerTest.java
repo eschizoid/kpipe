@@ -1022,7 +1022,7 @@ class KafkaOffsetManagerTest {
           }
         });
 
-        // Concurrent reader: hammer getPartitionState (also goes through pending.firstOrNull()).
+        // Concurrent reader: hammer getPartitionState.
         for (int i = 0; i < 4; i++) {
           executor.submit(() -> {
             while (!stop.get()) {
@@ -1041,7 +1041,7 @@ class KafkaOffsetManagerTest {
         stop.set(true);
       }
 
-      assertTrue(errors.isEmpty(), "pending firstOrNull race must not throw: " + errors);
+      assertTrue(errors.isEmpty(), "reading the state while offsets finish must not throw: " + errors);
       manager.close();
     }
   }

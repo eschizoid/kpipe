@@ -22,8 +22,8 @@ When a claim here disagrees with the code, the code is right and this file is a 
 - **Single SerDe cycle per record.** Deserialize once → chain `UnaryOperator<T>` transforms on the typed object →
   serialize once. Never compose `Function<byte[], byte[]>` chains; that's the "SerDe tax" the typed pipeline was built
   to eliminate.
-- **Lowest-pending-offset commits.** `PendingOffsetSet` (sorted primitive-`long` window) per partition; offset 102 is
-  not committed until 101 also finishes. This is what makes "at-least-once with parallel processing" honest.
+- **Lowest-pending-offset commits.** `PartitionOffsets` keeps each partition's unfinished offsets; offset 102 is not
+  committed until 101 also finishes. This is what makes "at-least-once with parallel processing" honest.
 
 ## Coding standards
 
@@ -290,7 +290,7 @@ through 1.x with a migration table in the release notes; 2.0 onward is strict se
 document also fixes the public / SPI / internal boundary. Note what does **not** draw it: every package in every module
 here is exported and there are no qualified exports anywhere, so the `exports` clauses hide nothing and cannot be read
 as the API surface. Package-private is the real internal boundary — which is why types like `KeyOrderedDispatcher`,
-`OffsetLedger` and `PendingOffsetSet` carry no guarantees despite the modules around them being fully open. Keep that
+`OffsetLedger` and `PartitionOffsets` carry no guarantees despite the modules around them being fully open. Keep that
 document current when the surface moves; it is the only page an evaluator reads before deciding whether to depend on
 this.
 
@@ -370,9 +370,9 @@ deliberately escape-hatch-only.
   then fails on entry. `bufferedCount` still comes down only after the dispatch runs, so the gauge keeps counting
   records the wrapper still owns. The consequence to know is that dispatches may now overlap each other, and nothing
   downstream depends on them not doing so: two dispatches share no mutable wrapper state beyond the gauge, the commit
-  frontier is a pure function of a set and a max, and `OffsetLedger.markProcessed` is per-partition atomic, so
-  concurrent marks linearize to some sequential order and any sequential order is safe. Those are two claims needing two
-  instruments: `OffsetConcurrencyStressTest` marks concurrently and covers the linearizing half, while
+  frontier is a pure function of a set and a max, and `OffsetLedger.markProcessed` takes effect in one compare-and-set,
+  so concurrent marks linearize to some sequential order and any sequential order is safe. Those are two claims needing
+  two instruments: `OffsetConcurrencyStressTest` marks concurrently and covers the linearizing half, while
   `OffsetOrderingPropertyTest`'s full-shuffle property covers the any-order half — being single-threaded is what makes
   it the right instrument there, not a disqualification.
 
@@ -396,10 +396,10 @@ deliberately escape-hatch-only.
   Kafka-consumer calls (`commitSync`) that need the consumer thread; the poll loop applies the pause sources to Kafka
   itself on every pass. `trackOffset` runs on the consumer thread before dispatch. `markOffsetProcessed` runs on
   whichever thread finished the record (worker virtual threads, batch flush threads, the consumer thread), so the
-  manager must be thread-safe; the default keeps a `ConcurrentHashMap` of `PendingOffsetSet`s. A hop through the queue
-  would add consumer-thread latency to every record, and the direct call lets the shutdown drain mark offsets after the
-  consumer thread has exited. Both calls are wrapped: a manager that throws is logged at ERROR, the sink does not run
-  again, and the consumer keeps going.
+  manager must be thread-safe; the default keeps one `PartitionOffsets` per partition, which a worker marks without
+  taking a lock. A hop through the queue would add consumer-thread latency to every record, and the direct call lets the
+  shutdown drain mark offsets after the consumer thread has exited. Both calls are wrapped: a manager that throws is
+  logged at ERROR, the sink does not run again, and the consumer keeps going.
 - **Whole-batch shutdown drain happens BEFORE `offsetManager.close()`.** The consumer's `close()` is split into four
   named phases — `closeNeverStarted` (fast path), `initiateShutdown` (queue Close + signal dispatcher + wait for
   in-flight drain), `waitForConsumerThreadToJoin` (wakeup + unpark + join), `finalizeAfterThreadJoined` (idempotent

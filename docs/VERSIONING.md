@@ -46,7 +46,7 @@ caller.
 friend-module visibility. Within a single module, package-private is the boundary that operates: every package in every
 JPMS module here is exported, with no qualified exports anywhere, so nothing is hidden that way. `KeyOrderedDispatcher`,
 `ParallelDispatcher`, `SequentialDispatcher`, `OffsetLedger`, `RecordProcessor`, `ConsumerHealthController`,
-`BatchPipelineWrapper` and `PendingOffsetSet` are all package-private and carry no guarantees.
+`BatchPipelineWrapper`, `PartitionOffsets` and `PendingOffsetSet` are all package-private and carry no guarantees.
 
 Some types are public without being surface. `ConsoleSinkSupport`, `ConfluentEnvelope` and `WireDiagnostics` are shared
 between KPipe modules and Java has no friend-module visibility, so they cannot be package-private. None of the three are
