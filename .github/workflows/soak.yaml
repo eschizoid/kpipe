@@ -33,9 +33,11 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Set up JDK
+        # Not GraalVM: its compiler can hand a virtual thread another thread's ScopedValue, which
+        # KPipe keeps the current record in, and it can crash the JVM. See oracle/graal#14501.
         uses: actions/setup-java@v6
         with:
-          distribution: "graalvm"
+          distribution: "temurin"
           java-version: "25"
           cache: "gradle"
 
@@ -62,4 +64,5 @@ jobs:
           path: |
             lib/kpipe-consumer/build/soak/report.md
             lib/kpipe-consumer/build/soak/samples.csv
+            lib/kpipe-consumer/hs_err*.log
           retention-days: 90
