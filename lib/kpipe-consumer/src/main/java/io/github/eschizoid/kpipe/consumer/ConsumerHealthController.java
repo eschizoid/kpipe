@@ -288,7 +288,7 @@ final class ConsumerHealthController {
       case CLOSED -> true;
       case OPEN -> false;
       case HALF_OPEN -> {
-        if (awaitingProbe()) yield false;
+        if (probeRunning()) yield false;
         lastProbeNanos = System.nanoTime();
         yield probes.add(record);
       }
@@ -298,7 +298,17 @@ final class ConsumerHealthController {
   /// Whether the breaker is `HALF_OPEN` and no further probe may start yet, so there is nothing to
   /// fetch. Called on the consumer thread only.
   boolean awaitingProbe() {
-    return probing() && System.nanoTime() - lastProbeNanos < cbController.openDuration().toNanos();
+    return cbState.get() == CircuitBreakerState.HALF_OPEN && probeRunning();
+  }
+
+  /// Whether the breaker is `OPEN`. The state changes before the `CIRCUIT_BREAKER` pause is held,
+  /// so a poll loop that looked at the pause alone would fetch records only to put them back.
+  boolean breakerOpen() {
+    return cbState.get() == CircuitBreakerState.OPEN;
+  }
+
+  private boolean probeRunning() {
+    return !probes.isEmpty() && System.nanoTime() - lastProbeNanos < cbController.openDuration().toNanos();
   }
 
   /// Whether the breaker is `HALF_OPEN` with a probe that has not finished.
@@ -408,19 +418,22 @@ final class ConsumerHealthController {
     }
   }
 
-  /// One-shot probe-timer callback. CAS OPEN → HALF_OPEN and fire the resume callback; the probe's
-  /// outcome drives the final transition. Lost CAS = already moved on (manual resume /
-  /// shutdown), no-op.
+  /// One-shot probe-timer callback: lets go of the pause, moves OPEN to HALF_OPEN and fires the
+  /// resume callback; the probe's outcome drives the final transition. Only this timer leaves
+  /// `OPEN`, so nothing else moves the state in between. The pause goes first because a probe that
+  /// is still running from an earlier half-open phase can fail as soon as the state is `HALF_OPEN`,
+  /// and the pause it then takes must stay.
   private void tryHalfOpen() {
-    if (!cbState.compareAndSet(CircuitBreakerState.OPEN, CircuitBreakerState.HALF_OPEN)) return;
-    // The probe future fired (this method IS the firing callback). Null the field so a subsequent
-    // `trip` cancel doesn't hold a stale completed handle.
+    if (!breakerOpen()) return;
+    // This timer has fired, so a later `trip` or `shutdown` has nothing to cancel.
     cbProbeFuture = null;
+    final var resumed = releasePause(PauseSource.CIRCUIT_BREAKER);
     final var openedAt = cbOpenedAtNanos.get();
     final var openMs = openedAt == 0L ? 0L : TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - openedAt);
+    cbState.set(CircuitBreakerState.HALF_OPEN);
     LOGGER.log(Level.INFO, "Circuit breaker probing: open for {0} ms, letting one record through", openMs);
     metricsObserver.onCircuitBreakerStateChange(CircuitBreakerState.HALF_OPEN);
-    if (releasePause(PauseSource.CIRCUIT_BREAKER)) pauseHook.onResume();
+    if (resumed) pauseHook.onResume();
   }
 
   /// Transitions the breaker back to CLOSED after a successful probe. Resets stats so the next trip

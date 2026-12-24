@@ -22,6 +22,7 @@ final class RewindableMockConsumer extends MockConsumer<byte[], byte[]> {
   private final Map<TopicPartition, List<ConsumerRecord<byte[], byte[]>>> log;
   private final int maxPollRecords;
   private final AtomicInteger seeks = new AtomicInteger();
+  private RuntimeException seekFailure;
 
   /// @param records        the records of every partition, in offset order from offset 0
   /// @param maxPollRecords the most records one poll returns for a partition
@@ -48,8 +49,15 @@ final class RewindableMockConsumer extends MockConsumer<byte[], byte[]> {
     return seeks.get();
   }
 
+  synchronized void failSeeks(final RuntimeException failure) {
+    seekFailure = failure;
+  }
+
+  /// Rejects a partition that is not assigned, as the real clients do.
   @Override
   public synchronized void seek(final TopicPartition partition, final OffsetAndMetadata offset) {
+    if (seekFailure != null) throw seekFailure;
+    if (!assignment().contains(partition)) throw new IllegalStateException("No current assignment for " + partition);
     seeks.incrementAndGet();
     super.seek(partition, offset);
   }

@@ -516,8 +516,9 @@ public final class KPipeConsumerBuilder {
   /// Kafka polling once the failure rate crosses the configured threshold. After
   /// `openDuration` elapses the consumer enters HALF_OPEN and lets one record through as a probe:
   /// success returns to CLOSED, failure flips back to OPEN and restarts the timer. Only the probe
-  /// is processed until then, in every processing mode, so an outage fails one record per
-  /// `openDuration`. Records that were fetched and not processed are fetched again.
+  /// is processed until then, in every processing mode, so a test of a system that is still down
+  /// fails one record. Records that were fetched and not processed are fetched again. The breaker
+  /// covers all topics of the consumer, so a probe from a topic whose sink works closes it.
   ///
   /// **Why CB and not just retries.** Retries handle transient failures per record. A circuit
   /// breaker handles *sustained* failures (DB down, downstream 503-storm) by stopping work

@@ -2,6 +2,7 @@ package io.github.eschizoid.kpipe.consumer;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.eschizoid.kpipe.pipeline.MessageFormat;
@@ -19,7 +20,11 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Predicate;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -41,7 +46,7 @@ class CircuitBreakerProbeTest {
   private static final int POLL = 50;
   private static final int BATCH = 10;
   private static final Duration OPEN = Duration.ofMillis(300);
-  private static final Duration WAIT = Duration.ofSeconds(20);
+  private static final Duration WAIT = Duration.ofSeconds(60);
 
   /// Every processing mode, on a plain route and on a batch route whose batches never age.
   static Stream<Arguments> routes() {
@@ -53,7 +58,9 @@ class CircuitBreakerProbeTest {
   @ParameterizedTest
   @MethodSource("routes")
   void anOutageFailsOneRecordPerProbe(final ProcessingMode mode, final boolean batch) throws Exception {
-    try (final var consumer = consumer(mode, batch, OPEN, records(2_000, 1), _ -> true)) {
+    final var mock = new RewindableMockConsumer(records(2_000, 1), POLL);
+    final var route = route(builder(mode, OPEN, mock), batch, Pipeline.from(MessageFormat.bytes()), _ -> true);
+    try (final var consumer = route.build()) {
       consumer.start();
       TestAwaits.pollUntil(
         () -> consumer.metrics().circuitBreaker().trips() >= 1 && consumer.metrics().inFlight() == 0,
@@ -74,6 +81,46 @@ class CircuitBreakerProbeTest {
       // A probe counts as failed just before the breaker trips on it, so either reading can catch
       // one probe between the two.
       assertTrue(Math.abs(failed - trips) <= 1, () -> failed + " failed records for " + trips + " probes");
+      // One for the poll a trip cut short and one for the poll that brought the probe.
+      final var seeks = mock.seeks();
+      assertTrue(
+        seeks <= 2 * (after.circuitBreaker().trips() + 1),
+        () -> seeks + " seeks: fetching goes on while open"
+      );
+    }
+  }
+
+  /// The breaker logs before it holds its pause. However long that takes, the consumer does not
+  /// fetch records only to put them back.
+  @Test
+  void nothingIsFetchedWhileTheBreakerIsStillLoggingItsTrip() throws Exception {
+    final var logger = Logger.getLogger("io.github.eschizoid.kpipe.consumer");
+    final var slowHandler = new Handler() {
+      @Override
+      public void publish(final LogRecord record) {
+        if (record.getMessage().startsWith("Circuit breaker tripped")) LockSupport.parkNanos(OPEN.toNanos());
+      }
+
+      @Override
+      public void flush() {}
+
+      @Override
+      public void close() {}
+    };
+    final var mock = new RewindableMockConsumer(records(2_000, 1), POLL);
+    final var builder = builder(ProcessingMode.PARALLEL, Duration.ofMinutes(1), mock);
+    logger.addHandler(slowHandler);
+    try (final var consumer = route(builder, false, Pipeline.from(MessageFormat.bytes()), _ -> true).build()) {
+      consumer.start();
+      TestAwaits.pollUntil(
+        () -> consumer.health().pauseSources().contains(PauseSource.CIRCUIT_BREAKER),
+        WAIT,
+        "the trip is complete"
+      );
+
+      assertTrue(mock.seeks() <= 1, () -> mock.seeks() + " seeks");
+    } finally {
+      logger.removeHandler(slowHandler);
     }
   }
 
@@ -170,7 +217,7 @@ class CircuitBreakerProbeTest {
     final var total = WINDOW + 60;
     final var records = records(total, 1);
     final var mock = new RewindableMockConsumer(records.subList(0, WINDOW), POLL);
-    final var builder = builder(mode, OPEN, mock).withPollTimeout(Duration.ofSeconds(1));
+    final var builder = builder(mode, OPEN, mock).withPollTimeout(Duration.ofSeconds(2));
     try (final var consumer = route(builder, batch, pipeline, _ -> false).build()) {
       consumer.start();
       TestAwaits.pollUntil(() -> consumer.metrics().circuitBreaker().trips() == 1, WAIT, "the first trip");
@@ -245,6 +292,21 @@ class CircuitBreakerProbeTest {
     }
   }
 
+  /// Going on after a seek that failed would let a commit pass the records that were held back.
+  @Test
+  void aSeekThatFailsOnAnAssignedPartitionIsNotSwallowed() {
+    final var mock = new RewindableMockConsumer(records(POLL, 1), POLL);
+    final var builder = builder(ProcessingMode.SEQUENTIAL, Duration.ofMinutes(1), mock);
+    try (final var consumer = route(builder, false, Pipeline.from(MessageFormat.bytes()), _ -> true).build()) {
+      final var polled = records(POLL, 1);
+      polled.subList(0, WINDOW).forEach(consumer::processRecord);
+      mock.failSeeks(new IllegalStateException("seek failed"));
+
+      final var records = new ConsumerRecords<>(Map.of(new TopicPartition(TOPIC, 0), polled), Map.of());
+      assertThrows(IllegalStateException.class, () -> consumer.processRecords(records));
+    }
+  }
+
   /// A consumer whose sink gets every value and fails those `fails` accepts.
   private static KPipeConsumer consumer(
     final ProcessingMode mode,
@@ -257,6 +319,8 @@ class CircuitBreakerProbeTest {
     return route(builder, batch, Pipeline.from(MessageFormat.bytes()), fails).build();
   }
 
+  /// The watermarks keep a slow machine from fetching every record before the first trip, which
+  /// would leave none to probe with.
   private static KPipeConsumerBuilder builder(
     final ProcessingMode mode,
     final Duration open,
@@ -268,6 +332,7 @@ class CircuitBreakerProbeTest {
     return KPipeConsumer.builder()
       .withProperties(props)
       .withProcessingMode(mode)
+      .withBackpressure(2 * POLL, POLL)
       .withCircuitBreaker(new CircuitBreakerController(0.5, WINDOW, open))
       .withConsumer(() -> mock);
   }

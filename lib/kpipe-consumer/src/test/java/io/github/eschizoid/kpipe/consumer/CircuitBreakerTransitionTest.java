@@ -17,6 +17,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
 
@@ -46,7 +47,7 @@ class CircuitBreakerTransitionTest {
   /// counters are the ones the state machine drives; pause/resume bookkeeping is recorded too
   /// because a
   /// trip must pause and a successful probe must resume.
-  private static final class RecordingHook
+  private static class RecordingHook
     implements ConsumerHealthController.PauseLifecycleHook, ConsumerHealthController.HealthMetricsObserver
   {
 
@@ -338,6 +339,56 @@ class CircuitBreakerTransitionTest {
     assertSame(CircuitBreakerState.CLOSED, hc.circuitBreakerState());
     outcome(hc, false);
     assertSame(CircuitBreakerState.OPEN, hc.circuitBreakerState());
+  }
+
+  /// The state changes first and the pause follows, so the poll loop has to see the state.
+  @Test
+  void anOpenBreakerIsVisibleBeforeItsPause() {
+    final var controller = new AtomicReference<ConsumerHealthController>();
+    final var openWithoutPause = new AtomicInteger();
+    final var hook = new RecordingHook() {
+      @Override
+      public void onCircuitBreakerStateChange(final CircuitBreakerState state) {
+        super.onCircuitBreakerStateChange(state);
+        final var hc = controller.get();
+        if (state == CircuitBreakerState.OPEN && hc.breakerOpen() && !hc.isPaused()) openWithoutPause.incrementAndGet();
+      }
+    };
+    controller.set(newController(hook, new CapturingScheduler()));
+
+    tripToOpen(controller.get());
+
+    assertEquals(1, openWithoutPause.get());
+  }
+
+  /// A probe that is still running from an earlier half-open phase can fail the moment the next
+  /// one begins, while the timer is not done with the transition. The pause it takes must stay.
+  @Test
+  void aProbeThatFailsDuringTheHalfOpenTransitionLeavesTheConsumerPaused() {
+    final var scheduler = new CapturingScheduler();
+    final var controller = new AtomicReference<ConsumerHealthController>();
+    final var slowProbe = record();
+    final var hook = new RecordingHook() {
+      @Override
+      public void onCircuitBreakerStateChange(final CircuitBreakerState state) {
+        super.onCircuitBreakerStateChange(state);
+        final var secondPhase = state == CircuitBreakerState.HALF_OPEN && trips.get() == 2;
+        if (secondPhase) controller.get().recordOutcome(slowProbe, false);
+      }
+    };
+    final var breaker = new CircuitBreakerController(0.5, 4, Duration.ofNanos(1));
+    final var hc = new ConsumerHealthController(null, breaker, scheduler, hook, hook);
+    controller.set(hc);
+    tripToOpen(hc);
+    scheduler.fireLatest();
+    assertTrue(hc.admit(slowProbe));
+    outcome(hc, false);
+    assertEquals(2, hook.trips.get());
+
+    scheduler.fireLatest();
+
+    assertSame(CircuitBreakerState.OPEN, hc.circuitBreakerState());
+    assertTrue(hc.isHeldBy(PauseSource.CIRCUIT_BREAKER));
   }
 
   @Test

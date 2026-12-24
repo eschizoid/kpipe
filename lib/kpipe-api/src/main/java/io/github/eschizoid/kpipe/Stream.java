@@ -187,8 +187,9 @@ public interface Stream<T> {
 
   /// Returns a new stream with a circuit breaker attached. Watches per-record outcomes; once the
   /// failure rate over the sliding window crosses `failureThreshold`, pauses Kafka polling until
-  /// `openDuration` elapses, then resumes and treats the next record as a probe (success
-  /// returns to closed, failure trips again and restarts the timer).
+  /// `openDuration` elapses, then lets one record at a time through as a probe (success returns to
+  /// closed, failure trips again and restarts the timer). Records that were fetched and held back
+  /// are fetched again.
   ///
   /// **Why CB and not just retries.** Retries handle transient per-record failures. CB handles
   /// sustained outages — DB down, downstream 503-storm — by stopping work entirely until the

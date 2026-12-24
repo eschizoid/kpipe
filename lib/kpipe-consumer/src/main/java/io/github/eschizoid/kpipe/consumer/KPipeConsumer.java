@@ -603,12 +603,10 @@ public class KPipeConsumer implements AutoCloseable {
             // threads can leave Kafka paused with no source holding a pause, or the
             // reverse. Pause state is per partition and does not survive a revoke/assign
             // cycle, so the full assignment is paused each time; `pausingOnAssign` covers
-            // partitions assigned inside the poll below. While the circuit breaker waits
-            // for a
-            // probe there is nothing to fetch either, so the partitions are paused then
-            // too.
+            // partitions assigned inside the poll below. An open circuit breaker, or one
+            // that waits for a probe, has nothing to fetch either and pauses them too.
             final var awaitingProbe = healthController.awaitingProbe();
-            if (awaitingProbe || isPaused()) {
+            if (awaitingProbe || healthController.breakerOpen() || isPaused()) {
               // `Thread.interrupted()` clears the flag, so it stays on this path
               // alone: running it every iteration would consume an interrupt only
               // the paused path acts on. The `isRunning()` arm catches a close()
@@ -1201,10 +1199,20 @@ public class KPipeConsumer implements AutoCloseable {
     rest.forEachRemaining(record ->
       firstByPartition.putIfAbsent(new TopicPartition(record.topic(), record.partition()), record)
     );
-    firstByPartition.keySet().retainAll(kafkaConsumer.assignment());
-    firstByPartition.forEach((partition, record) ->
-      kafkaConsumer.seek(partition, new OffsetAndMetadata(record.offset(), record.leaderEpoch(), ""))
-    );
+    try {
+      firstByPartition.forEach(this::seekTo);
+    } catch (final InterruptException e) {
+      stopOnInterrupt();
+    }
+  }
+
+  private void seekTo(final TopicPartition partition, final ConsumerRecord<byte[], byte[]> record) {
+    try {
+      kafkaConsumer.seek(partition, new OffsetAndMetadata(record.offset(), record.leaderEpoch(), ""));
+    } catch (final IllegalStateException e) {
+      // Carrying on with the partition still assigned would skip the records that were held back.
+      if (kafkaConsumer.assignment().contains(partition)) throw e;
+    }
   }
 
   /// Surfaces a rejection from `ParallelDispatcher`'s executor (typically during shutdown)

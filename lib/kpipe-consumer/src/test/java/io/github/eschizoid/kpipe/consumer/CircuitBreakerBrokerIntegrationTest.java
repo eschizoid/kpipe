@@ -53,6 +53,8 @@ class CircuitBreakerBrokerIntegrationTest {
         .withProperties(properties(topic, protocol))
         .withTopic(topic)
         .withProcessingMode(mode)
+        // Keeps records on the broker until the first trip, however slowly it comes.
+        .withBackpressure(300, 150)
         .withPipeline(
           TestPipelines.sideEffect(value -> {
             seen.add(new String(value, UTF_8));
@@ -135,6 +137,7 @@ class CircuitBreakerBrokerIntegrationTest {
     props.put("group.id", group);
     props.put("group.protocol", protocol);
     props.put("auto.offset.reset", "earliest");
+    props.put("max.poll.records", "100");
     props.put("key.deserializer", ByteArrayDeserializer.class.getName());
     props.put("value.deserializer", ByteArrayDeserializer.class.getName());
     return props;
