@@ -54,11 +54,10 @@ different winners.
 amortized **ms/record**. Multiply by `TARGET_MESSAGES` to recover batch-drain time. These measurements describe complete
 batches, not individual record latency.
 
-**`PerRecordLatencyHarness` — true per-record tail latency (NOT JMH).** A plain `main()` harness, because JMH can't
-ingest tens of thousands of externally-measured timestamp pairs. Producer stamps each record's intended send slot
-(coordinated-omission corrected); the sink measures `now − stamp` after the simulated work, retains every sample in a
-`long[]`, and sorts once for exact p50/p95/p99/max. Arms: `kpipeParallel`, `kpipeKeyOrdered`, `confluentUnordered`,
-`rawVirtualThreads`. See [Running](#running-benchmarks) below.
+**`PerRecordLatencyHarness` — latency of single records (not JMH).** It sends records at random moments and measures how
+long each one takes until its work is done, with every arm and load in a JVM of its own. Arms: `kpipeSequential`,
+`kpipeParallel`, `kpipeKeyOrdered`, `rawVirtualThreads` and, only when asked for, `confluentUnordered`. See
+[METHODOLOGY.md](METHODOLOGY.md#per-record-latency-harness-true-tail-latency).
 
 All Atleon contexts use low-level `KafkaReceiver.receiveManual` and convert records with
 `.as(AloFlux.wrapper(KafkaReceiverRecord::toAloConsumerRecord))`. Schedulers are created with
@@ -119,19 +118,15 @@ Common overrides: `-Pjmh.iterations`, `-Pjmh.warmupIterations`, `-Pjmh.fork`, `-
 this to skip the multi-ms regime that blows past the job cap). The full matrix of recommended publishing / CI / smoke
 runs is in [`METHODOLOGY.md`](METHODOLOGY.md#jmh-configuration).
 
-Per-record tail latency uses its own task (not `jmh`), and reuses the suite's Testcontainers broker (Docker required):
+The latency of single records has its own task, which needs Docker, and its own workflow, which makes ten runs and adds
+error bars:
 
 ```bash
-./gradlew :benchmarks:perRecordLatency \
-  -Platency.workMicros=100 \
-  -Platency.ratePerSecond=2000 \
-  -Platency.warmupRecords=5000 \
-  -Platency.measuredRecords=20000 \
-  -Platency.arms=kpipeParallel,kpipeKeyOrdered,confluentUnordered,rawVirtualThreads
+./gradlew :benchmarks:perRecordLatency
+gh workflow run latency.yaml
 ```
 
-All properties are optional (values above are the defaults). Results print as a table and land in
-`benchmarks/build/results/per-record-latency/results.json`.
+[METHODOLOGY.md](METHODOLOGY.md#per-record-latency-harness-true-tail-latency) lists the options.
 
 ## Results
 
