@@ -142,7 +142,7 @@ class MemoryOrderingTest {
       boolean woken;
 
       State(final int index) {
-        delay = index % 200;
+        delay = index;
       }
     }
 
