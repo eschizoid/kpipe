@@ -8,10 +8,10 @@ on:
   workflow_dispatch:
     inputs:
       minutes:
-        description: "How long each mode runs, at most 330"
+        description: "How long each mode runs, 5 to 330"
         default: "330"
-      leak:
-        description: "Leak on purpose, to see the run fail: none, heap or threads"
+      sabotage:
+        description: "Break one thing on purpose, to see the run fail: none, heap, threads or commit"
         default: "none"
   schedule:
     # Saturdays 02:00 UTC.
@@ -46,14 +46,15 @@ jobs:
       - name: Soak
         env:
           MINUTES: ${{ inputs.minutes || '330' }}
-          LEAK: ${{ inputs.leak || 'none' }}
+          SABOTAGE: ${{ inputs.sabotage || 'none' }}
         run: |
           ./gradlew --no-daemon :lib:kpipe-consumer:soak \
-            -Psoak.mode=${{ matrix.mode }} "-Psoak.minutes=$MINUTES" "-Psoak.leak=$LEAK"
+            -Psoak.mode=${{ matrix.mode }} "-Psoak.minutes=$MINUTES" "-Psoak.sabotage=$SABOTAGE"
 
       - name: Summary
         if: ${{ !cancelled() }}
-        run: cat lib/kpipe-consumer/build/soak/report.md >> "$GITHUB_STEP_SUMMARY" || true
+        # Fails when there is no report, so a run that skipped itself or crashed is never green.
+        run: cat lib/kpipe-consumer/build/soak/report.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload samples
         if: ${{ always() }}

@@ -20,7 +20,9 @@ import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLongArray;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.ToDoubleFunction;
 import java.util.stream.Collectors;
@@ -28,6 +30,10 @@ import java.util.stream.IntStream;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.OffsetSpec;
+import org.apache.kafka.clients.consumer.ConsumerInterceptor;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
@@ -37,19 +43,25 @@ import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.utility.DockerImageName;
 
 /// Runs one consumer for hours against a real broker and fails when something it holds keeps
-/// growing, or when a record was never processed.
+/// growing, when a commit passes a record that is not done, or when a record was never processed.
 ///
 /// The load has what makes state pile up: keys that never come back, records that are slow, that
 /// need a retry or that go to the dead-letter topic, and a second member that joins the group and
 /// leaves it again, so that partitions move and a whole consumer is started and closed each time.
 ///
-/// It samples on an interval, right after a garbage collection, so the heap figure is what is held
-/// and not what was used. The first quarter of the samples is warm-up. Of the rest, the median of
-/// the last third is compared with the median of the first third: a leak moves it, a spike does
-/// not.
+/// **Leaks.** It samples on an interval, right after a garbage collection, so the heap figure is
+/// what is held and not what was used. Samples taken while the second member is there are left out,
+/// and so is the first quarter, the warm-up. Of the rest, the median of the last third is compared
+/// with the median of the first third: a leak moves it, a spike does not.
+///
+/// **Records.** Every commit is checked when Kafka acknowledges it: each record below it has to be
+/// done. At the end, each record in the topic has to be processed or in the dead-letter topic.
+///
+/// **The harness itself.** A run also fails when its load stopped or fell behind. With
+/// `-Psoak.sabotage` it breaks one thing on purpose and has to fail: `heap` and `threads` leak
+/// about twice what is allowed, and `commit` lets commits pass records that are not done.
 ///
 /// Run it with `./gradlew :lib:kpipe-consumer:soak -Psoak.mode=KEY_ORDERED -Psoak.minutes=330`.
-/// With `-Psoak.leak=heap` or `-Psoak.leak=threads` the harness leaks on purpose and has to fail.
 public final class SoakHarness {
 
   private static final String KAFKA_VERSION = System.getProperty("kafkaVersion", "4.3.0");
@@ -59,6 +71,10 @@ public final class SoakHarness {
   private static final Duration MEMBER_EVERY = Duration.ofSeconds(Integer.getInteger("soak.memberEverySeconds", 300));
   private static final Duration MEMBER_STAYS = MEMBER_EVERY.dividedBy(5);
   private static final Duration DRAIN = Duration.ofMinutes(5);
+
+  /// The run whose commits [CommitCheck] checks. Kafka creates that class itself, so it cannot be
+  /// handed the run.
+  private static volatile SoakHarness checked;
 
   /// Fails on purpose, on the first attempt or on each one.
   private static final class PlannedFailure extends RuntimeException {
@@ -73,49 +89,56 @@ public final class SoakHarness {
     Duration length,
     int ratePerSecond,
     Duration sample,
-    String leak,
+    String sabotage,
     Path out
   ) {
     static Config fromSystemProperties() {
       final var minutes = Long.getLong("soak.minutes", 330);
+      if (minutes < 5 || minutes > 330) throw new IllegalArgumentException("soak.minutes must be 5 to 330: " + minutes);
+      final var sabotage = System.getProperty("soak.sabotage", "none");
+      if (!List.of("none", "heap", "threads", "commit").contains(sabotage)) {
+        throw new IllegalArgumentException("soak.sabotage must be none, heap, threads or commit: " + sabotage);
+      }
       return new Config(
         ProcessingMode.valueOf(System.getProperty("soak.mode", "PARALLEL")),
         Duration.ofMinutes(minutes),
         Integer.getInteger("soak.ratePerSecond", 2_000),
-        // At least a hundred samples, and at most one a minute.
-        Duration.ofSeconds(Math.min(60, Math.max(5, (minutes * 60) / 100))),
-        System.getProperty("soak.leak", "none"),
+        // About a hundred samples or more, and at least one a minute.
+        Duration.ofSeconds(Math.clamp((minutes * 60) / 100, 5, 60)),
+        sabotage,
         Path.of(System.getProperty("soak.output", "build/soak"))
       );
+    }
+
+    long expectedSamples() {
+      return length.dividedBy(sample);
     }
   }
 
   private record Sample(
     long seconds,
+    boolean secondMember,
     double heapMb,
     long threads,
     long virtualThreads,
     long openFiles,
     long trackedKeys,
     long inFlight,
-    long processed,
-    long failed,
     long lag
   ) {
     static final String HEADER =
-      "seconds,heap_mb,threads,virtual_threads,open_files,tracked_keys,in_flight,processed,failed,lag";
+      "seconds,second_member,heap_mb,threads,virtual_threads,open_files,tracked_keys,in_flight,lag";
 
     String csv() {
-      return "%d,%.2f,%d,%d,%d,%d,%d,%d,%d,%d".formatted(
+      return "%d,%b,%.2f,%d,%d,%d,%d,%d,%d".formatted(
         seconds,
+        secondMember,
         heapMb,
         threads,
         virtualThreads,
         openFiles,
         trackedKeys,
         inFlight,
-        processed,
-        failed,
         lag
       );
     }
@@ -124,19 +147,30 @@ public final class SoakHarness {
   /// A figure that has to stay flat, and how much its median may move.
   private record Limit(String name, ToDoubleFunction<Sample> figure, double allowedGrowth) {}
 
+  private static final double ALLOWED_HEAP_MB = 3;
   private static final List<Limit> LIMITS = List.of(
-    new Limit("heap after GC, MB", Sample::heapMb, 8),
+    new Limit("heap after GC, MB", Sample::heapMb, ALLOWED_HEAP_MB),
     new Limit("platform threads", Sample::threads, 3),
-    new Limit("virtual threads", Sample::virtualThreads, 100),
-    new Limit("open files", Sample::openFiles, 10)
+    new Limit("virtual threads", Sample::virtualThreads, 5),
+    new Limit("open files", Sample::openFiles, 5)
   );
 
   private final Config config;
   private final String brokers;
   /// One bit per offset and partition, allocated up front so that it does not look like a leak.
   private final AtomicLongArray[] done;
+  /// Per partition, the offset up to which every record was found done.
+  private final long[] checkedUpTo = new long[PARTITIONS];
+  /// What went wrong, in the order it was noticed. Anything in here fails the run.
+  private final Queue<String> problems = new ConcurrentLinkedQueue<>();
   private final Queue<Object> leaked = new ConcurrentLinkedQueue<>();
-  private volatile boolean producing = true;
+  private final LongAdder produced = new LongAdder();
+  private final LongAdder processed = new LongAdder();
+  private final LongAdder commits = new LongAdder();
+  private final AtomicInteger visits = new AtomicInteger();
+  private long deadLettersRead;
+  private volatile boolean secondMember;
+  private volatile boolean stopping;
 
   private SoakHarness(final Config config, final String brokers) {
     this.config = config;
@@ -148,8 +182,8 @@ public final class SoakHarness {
       .toArray(AtomicLongArray[]::new);
   }
 
-  public static void main(final String[] args) throws Exception {
-    if (runsOnGraalCompiler()) {
+  public static void main(final String[] args) {
+    if (GraalCompilerWarning.compilesWithGraal()) {
       System.out.println(
         "SKIPPED: the GraalVM compiler can give a virtual thread the ScopedValue of another one, so this run would " +
           "report records as lost that were processed. Use another JDK or -XX:-UseJVMCICompiler. See " +
@@ -157,17 +191,19 @@ public final class SoakHarness {
       );
       return;
     }
-    final var config = Config.fromSystemProperties();
-    System.out.println("Soak: " + config);
     var passed = false;
-    try (
-      final var kafka = new KafkaContainer(DockerImageName.parse("apache/kafka:" + KAFKA_VERSION))
-        // Old segments go away within minutes, so the disk does not fill up.
-        .withEnv("KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS", "60000")
-        .withStartupAttempts(3)
-    ) {
-      kafka.start();
-      passed = new SoakHarness(config, kafka.getBootstrapServers()).run();
+    try {
+      final var config = Config.fromSystemProperties();
+      System.out.println("Soak: " + config);
+      try (
+        final var kafka = new KafkaContainer(DockerImageName.parse("apache/kafka:" + KAFKA_VERSION))
+          // Old segments go away while the run goes on, so the disk does not fill up.
+          .withEnv("KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS", "60000")
+          .withStartupAttempts(3)
+      ) {
+        kafka.start();
+        passed = new SoakHarness(config, kafka.getBootstrapServers()).run();
+      }
     } catch (final Throwable e) {
       e.printStackTrace();
     } finally {
@@ -176,41 +212,33 @@ public final class SoakHarness {
     }
   }
 
-  /// Whether GraalVM's compiler compiles this JVM's code. Other JDKs do not have the option.
-  private static boolean runsOnGraalCompiler() {
-    try {
-      final var options = ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class);
-      return Boolean.parseBoolean(options.getVMOption("UseJVMCICompiler").getValue());
-    } catch (final IllegalArgumentException e) {
-      return false;
-    }
-  }
-
   private boolean run() throws Exception {
+    checked = this;
     createTopics();
     Files.createDirectories(config.out());
     final var samples = new ArrayList<Sample>();
-    final var producer = Thread.ofPlatform().daemon().name("soak-producer").start(this::produce);
+    final var producer = background("soak-producer", this::produce);
     final long missing;
     try (
       final var consumer = consumer();
       final var csv = Files.newBufferedWriter(config.out().resolve("samples.csv"))
     ) {
       consumer.start();
-      final var visitor = Thread.ofPlatform().daemon().name("soak-visitor").start(this::comeAndGo);
+      final var visitor = background("soak-visitor", this::comeAndGo);
       csv.write(Sample.HEADER + "\n");
       final var started = System.nanoTime();
-      while (System.nanoTime() - started < config.length().toNanos()) {
+      while (System.nanoTime() - started < config.length().toNanos() && problems.isEmpty()) {
         TimeUnit.NANOSECONDS.sleep(config.sample().toNanos());
-        if (config.leak().equals("threads")) leakThread();
+        if (config.sabotage().equals("heap")) leakHeap();
         final var sample = sample(consumer, started);
         samples.add(sample);
         csv.write(sample.csv() + "\n");
         csv.flush();
         if (samples.size() % 10 == 0) System.out.println(sample);
-        if (!consumer.health().running()) throw new IllegalStateException("the consumer stopped: " + consumer.health());
+        if (!consumer.health().running()) problems.add("the consumer stopped: " + consumer.health());
       }
-      producing = false;
+      checkLoad(Duration.ofNanos(System.nanoTime() - started));
+      stopping = true;
       producer.join();
       visitor.interrupt();
       visitor.join();
@@ -218,6 +246,28 @@ public final class SoakHarness {
       if (missing > 0) System.out.println("After the wait: " + consumer.health() + " " + consumer.metrics());
     }
     return report(samples, missing);
+  }
+
+  private interface Work {
+    void run() throws Exception;
+  }
+
+  /// Runs `work` on a thread of its own. A failure there is a problem of the run, not a line on the
+  /// console.
+  private Thread background(final String name, final Work work) {
+    return Thread.ofPlatform()
+      .daemon()
+      .name(name)
+      .start(() -> {
+        try {
+          work.run();
+        } catch (final InterruptedException e) {
+          if (!stopping) problems.add(name + " was interrupted");
+        } catch (final Throwable e) {
+          problems.add(name + " failed: " + e);
+          e.printStackTrace();
+        }
+      });
   }
 
   // ─────────────────────────── Load ─────────────────────────────────────────
@@ -228,13 +278,16 @@ public final class SoakHarness {
     try (final var producer = new KafkaProducer<>(props, new ByteArraySerializer(), new ByteArraySerializer())) {
       final var random = ThreadLocalRandom.current();
       final var started = System.nanoTime();
-      for (long sent = 0; producing; sent++) {
+      for (long sent = 0; !stopping; sent++) {
         final var due = started + (sent * TimeUnit.SECONDS.toNanos(1)) / config.ratePerSecond();
         while (System.nanoTime() < due) LockSupport.parkNanos(1_000_000);
         // A window of keys that moves on: each key is used about ten times and never again.
         final var key = "key-" + (sent / 10 + random.nextInt(5_000));
         final var value = "value-" + sent;
-        producer.send(new ProducerRecord<>(TOPIC, key.getBytes(UTF_8), value.getBytes(UTF_8)));
+        producer.send(new ProducerRecord<>(TOPIC, key.getBytes(UTF_8), value.getBytes(UTF_8)), (_, failure) -> {
+          if (failure == null) produced.increment();
+          else problems.add("a record could not be produced: " + failure);
+        });
       }
     }
   }
@@ -245,6 +298,7 @@ public final class SoakHarness {
     props.put("auto.offset.reset", "earliest");
     props.put("key.deserializer", ByteArrayDeserializer.class.getName());
     props.put("value.deserializer", ByteArrayDeserializer.class.getName());
+    props.put("interceptor.classes", CommitCheck.class.getName());
     final var attempts = ThreadLocal.<Integer>withInitial(() -> 0);
     return KPipeConsumer.builder()
       .withProperties(props)
@@ -252,23 +306,29 @@ public final class SoakHarness {
       .withProcessingMode(config.mode())
       .withRetry(1, Duration.ofMillis(1))
       .withDeadLetterTopic(DEAD_LETTERS)
-      .withCircuitBreaker(new CircuitBreakerController(0.9, 1_000, Duration.ofSeconds(5)))
-      .withCommitInterval(Duration.ofSeconds(5))
-      .withErrorHandler(error -> finished(error.record().partition(), error.record().offset()))
+      .withCommitInterval(Duration.ofSeconds(1))
+      // The dead-letter topic is read at the end; that this handler ran proves nothing.
+      .withErrorHandler(_ -> {})
       .withPipeline(
         Pipeline.from(MessageFormat.bytes())
           .toSink(_ -> {
             final var record = RecordContext.current();
             final var offset = record.offset();
-            if (offset % 5_000 == 11) throw new PlannedFailure("goes to the dead-letter topic");
+            if (goesToDeadLetters(offset)) throw new PlannedFailure("goes to the dead-letter topic");
             if (offset % 1_000 == 7) {
               // Both attempts of a record run on the same thread.
               attempts.set(attempts.get() + 1);
               if (attempts.get() == 1) throw new PlannedFailure("needs a retry");
               attempts.remove();
             }
-            if (offset % 997 == 0) sleep(Duration.ofMillis(20));
-            if (config.leak().equals("heap")) leaked.add(new byte[64]);
+            if (offset % 997 == 0) {
+              if (config.sabotage().equals("commit")) {
+                finishLater(record.partition(), offset);
+                return;
+              }
+              sleep(Duration.ofMillis(20));
+            }
+            processed.increment();
             finished(record.partition(), offset);
           })
           .build()
@@ -276,18 +336,23 @@ public final class SoakHarness {
       .build();
   }
 
+  private static boolean goesToDeadLetters(final long offset) {
+    return offset % 5_000 == 11;
+  }
+
   /// A second member that joins the group for a while, again and again.
-  private void comeAndGo() {
-    try {
-      while (true) {
-        Thread.sleep(MEMBER_EVERY);
-        try (final var member = consumer()) {
-          member.start();
-          Thread.sleep(MEMBER_STAYS);
-        }
+  private void comeAndGo() throws InterruptedException {
+    while (true) {
+      Thread.sleep(MEMBER_EVERY.minus(MEMBER_STAYS));
+      secondMember = true;
+      try (final var member = consumer()) {
+        member.start();
+        Thread.sleep(MEMBER_STAYS);
+        if (member.metrics().records().received() == 0) problems.add("the second member received no records");
       }
-    } catch (final InterruptedException e) {
-      Thread.currentThread().interrupt();
+      secondMember = false;
+      visits.incrementAndGet();
+      if (config.sabotage().equals("threads")) Thread.ofVirtual().start(LockSupport::park);
     }
   }
 
@@ -299,8 +364,19 @@ public final class SoakHarness {
     return (done[partition].get((int) (offset / Long.SIZE)) & (1L << (offset % Long.SIZE))) != 0;
   }
 
-  private void leakThread() {
-    Thread.ofPlatform().daemon().name("leaked").start(LockSupport::park);
+  private void finishLater(final int partition, final long offset) {
+    Thread.ofVirtual().start(() -> {
+      sleep(Duration.ofSeconds(5));
+      processed.increment();
+      finished(partition, offset);
+    });
+  }
+
+  /// Leaks about twice what [#ALLOWED_HEAP_MB] lets pass. The two medians that are compared lie
+  /// half a run apart.
+  private void leakHeap() {
+    final var bytes = (2 * ALLOWED_HEAP_MB * 1024 * 1024) / (config.expectedSamples() / 2.0);
+    leaked.add(new byte[(int) bytes]);
   }
 
   private static void sleep(final Duration duration) {
@@ -312,21 +388,75 @@ public final class SoakHarness {
     }
   }
 
-  // ─────────────────────────── Measurements ─────────────────────────────────
+  // ─────────────────────────── Checks ───────────────────────────────────────
+
+  /// Checks a commit on the consumer thread, at the moment Kafka has acknowledged it.
+  public static final class CommitCheck implements ConsumerInterceptor<byte[], byte[]> {
+
+    @Override
+    public ConsumerRecords<byte[], byte[]> onConsume(final ConsumerRecords<byte[], byte[]> records) {
+      return records;
+    }
+
+    @Override
+    public void onCommit(final Map<TopicPartition, OffsetAndMetadata> offsets) {
+      final var run = checked;
+      offsets.forEach((partition, offset) -> run.checkCommit(partition.partition(), offset.offset()));
+    }
+
+    @Override
+    public void configure(final Map<String, ?> configs) {}
+
+    @Override
+    public void close() {}
+  }
+
+  /// Fails the run when a record below `committed` is not done: a crash now would lose it. A record
+  /// that goes to the dead-letter topic does not reach the end of the sink, so it is only checked
+  /// at the end.
+  private void checkCommit(final int partition, final long committed) {
+    commits.increment();
+    synchronized (checkedUpTo) {
+      for (var offset = checkedUpTo[partition]; offset < committed; offset++) {
+        if (goesToDeadLetters(offset) || isFinished(partition, offset)) continue;
+        problems.add("partition %d was committed at %d, but %d was not done".formatted(partition, committed, offset));
+        break;
+      }
+      checkedUpTo[partition] = Math.max(checkedUpTo[partition], committed);
+    }
+  }
+
+  private void checkLoad(final Duration ran) {
+    final var wanted = ran.toSeconds() * config.ratePerSecond();
+    if (produced.sum() < 0.95 * wanted) {
+      problems.add("only %,d of %,d records were produced".formatted(produced.sum(), wanted));
+    }
+    // A start and a close take time too, so a long run gets in a few visits less.
+    final var visitsWanted = (int) (0.8 * ran.dividedBy(MEMBER_EVERY));
+    if (visits.get() < visitsWanted) {
+      problems.add("the second member came %d times, not %d".formatted(visits.get(), visitsWanted));
+    }
+    if (commits.sum() == 0) problems.add("no commit was checked");
+  }
 
   private Sample sample(final KPipeConsumer consumer, final long started) throws IOException {
+    final var before = secondMember;
+    final var visitsBefore = visits.get();
     final var metrics = consumer.metrics();
     System.gc();
+    final var heapMb = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed() / (1024.0 * 1024.0);
+    final var threads = ManagementFactory.getThreadMXBean().getThreadCount();
+    final var virtualThreads = virtualThreads();
+    final var files = ManagementFactory.getPlatformMXBean(UnixOperatingSystemMXBean.class).getOpenFileDescriptorCount();
     return new Sample(
       TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started),
-      ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed() / (1024.0 * 1024.0),
-      ManagementFactory.getThreadMXBean().getThreadCount(),
-      virtualThreads(),
-      ManagementFactory.getPlatformMXBean(UnixOperatingSystemMXBean.class).getOpenFileDescriptorCount(),
+      before || secondMember || visitsBefore != visits.get(),
+      heapMb,
+      threads,
+      virtualThreads,
+      files,
       consumer.topKeyQueueDepths(Integer.MAX_VALUE).size(),
       metrics.inFlight(),
-      metrics.records().processed(),
-      metrics.records().failed(),
       metrics.lagByTopic().getOrDefault(TOPIC, -1L)
     );
   }
@@ -343,30 +473,26 @@ public final class SoakHarness {
     }
   }
 
-  /// Waits until each record the broker has was processed or sent to the dead-letter topic.
+  /// Waits until each record the broker has was processed or is in the dead-letter topic.
   ///
-  /// @return how many were not
+  /// @return how many are neither
   private long awaitAllDone() throws Exception {
     final var deadline = System.nanoTime() + DRAIN.toNanos();
     try (final var admin = Admin.create(clientProperties())) {
-      final var latest = IntStream.range(0, PARTITIONS)
-        .boxed()
-        .collect(Collectors.toMap(p -> new TopicPartition(TOPIC, p), _ -> OffsetSpec.latest()));
-      final var ends = admin.listOffsets(latest).all().get(30, TimeUnit.SECONDS);
+      final var ends = offsets(admin, OffsetSpec.latest());
       while (true) {
+        readDeadLetters(admin);
         var missing = 0L;
         final var ranges = new ArrayList<String>();
         for (final var end : ends.entrySet()) {
-          final var partition = end.getKey().partition();
+          final var partition = end.getKey();
           var from = -1L;
-          for (long offset = 0; offset <= end.getValue().offset(); offset++) {
-            final var gap = offset < end.getValue().offset() && !isFinished(partition, offset);
+          for (long offset = 0; offset <= end.getValue(); offset++) {
+            final var gap = offset < end.getValue() && !isFinished(partition, offset);
             if (gap) missing++;
             if (gap && from < 0) from = offset;
             if (!gap && from >= 0) {
-              ranges.add(
-                "partition %d: %d to %d of %d".formatted(partition, from, offset - 1, end.getValue().offset())
-              );
+              ranges.add("partition %d: %d to %d of %d".formatted(partition, from, offset - 1, end.getValue()));
               from = -1;
             }
           }
@@ -377,6 +503,8 @@ public final class SoakHarness {
             .stream()
             .limit(50)
             .forEach(range -> System.out.println("Never processed: " + range));
+          // A record the broker deleted before it was read is missing through no fault of KPipe.
+          System.out.println("The broker's first offsets: " + offsets(admin, OffsetSpec.earliest()));
           return missing;
         }
         Thread.sleep(1_000);
@@ -384,46 +512,107 @@ public final class SoakHarness {
     }
   }
 
+  private static Map<Integer, Long> offsets(final Admin admin, final OffsetSpec spec) throws Exception {
+    final var wanted = IntStream.range(0, PARTITIONS)
+      .boxed()
+      .collect(Collectors.toMap(partition -> new TopicPartition(TOPIC, partition), _ -> spec));
+    return admin
+      .listOffsets(wanted)
+      .all()
+      .get(30, TimeUnit.SECONDS)
+      .entrySet()
+      .stream()
+      .collect(Collectors.toMap(entry -> entry.getKey().partition(), entry -> entry.getValue().offset()));
+  }
+
+  /// Marks every record in the dead-letter topic as done. One that was not planned to go there is a
+  /// problem: nothing in the sink fails by itself.
+  private void readDeadLetters(final Admin admin) throws Exception {
+    final var partition = new TopicPartition(DEAD_LETTERS, 0);
+    final var end = admin
+      .listOffsets(Map.of(partition, OffsetSpec.latest()))
+      .partitionResult(partition)
+      .get(30, TimeUnit.SECONDS)
+      .offset();
+    final var props = clientProperties();
+    try (final var reader = new KafkaConsumer<>(props, new ByteArrayDeserializer(), new ByteArrayDeserializer())) {
+      reader.assign(List.of(partition));
+      reader.seek(partition, deadLettersRead);
+      while (reader.position(partition) < end) {
+        for (final var record : reader.poll(Duration.ofSeconds(1))) {
+          final var from = Integer.parseInt(
+            new String(record.headers().lastHeader("x-dlq-source-partition").value(), UTF_8)
+          );
+          final var offset = Long.parseLong(
+            new String(record.headers().lastHeader("x-dlq-source-offset").value(), UTF_8)
+          );
+          if (!goesToDeadLetters(offset)) problems.add(
+            "partition %d offset %d was dead-lettered".formatted(from, offset)
+          );
+          finished(from, offset);
+        }
+      }
+      deadLettersRead = end;
+    }
+  }
+
   private boolean report(final List<Sample> samples, final long missing) throws IOException {
-    final var steady = samples.subList(samples.size() / 4, samples.size());
+    final var alone = samples
+      .stream()
+      .filter(sample -> !sample.secondMember())
+      .toList();
+    final var steady = alone.subList(alone.size() / 4, alone.size());
     final var third = steady.size() / 3;
     final var lines = new ArrayList<String>();
-    var passed = missing == 0;
-    lines.add("| Figure | First third | Last third | Highest | Allowed growth | |");
-    lines.add("| --- | ---: | ---: | ---: | ---: | --- |");
-    for (final var limit : LIMITS) {
-      final var first = median(steady.subList(0, third), limit.figure());
-      final var last = median(steady.subList(steady.size() - third, steady.size()), limit.figure());
-      final var highest = steady.stream().mapToDouble(limit.figure()).max().orElse(0);
-      final var flat = last - first <= limit.allowedGrowth();
-      passed &= flat;
-      lines.add(
-        "| %s | %.1f | %.1f | %.1f | %.0f | %s |".formatted(
-          limit.name(),
-          first,
-          last,
-          highest,
-          limit.allowedGrowth(),
-          flat ? "flat" : "GROWS"
-        )
-      );
+    if (missing > 0) problems.add("%,d records were never processed".formatted(missing));
+    if (third < 5) {
+      problems.add("only %d samples, too few to compare".formatted(steady.size()));
+    } else {
+      lines.add("| Figure | First third | Last third | Highest | Allowed growth | |");
+      lines.add("| --- | ---: | ---: | ---: | ---: | --- |");
+      for (final var limit : LIMITS) {
+        final var first = median(steady.subList(0, third), limit.figure());
+        final var last = median(steady.subList(steady.size() - third, steady.size()), limit.figure());
+        final var highest = steady.stream().mapToDouble(limit.figure()).max().orElse(0);
+        final var flat = last - first <= limit.allowedGrowth();
+        if (!flat) problems.add(limit.name() + " kept growing");
+        lines.add(
+          "| %s | %.1f | %.1f | %.1f | %.0f | %s |".formatted(
+            limit.name(),
+            first,
+            last,
+            highest,
+            limit.allowedGrowth(),
+            flat ? "flat" : "GROWS"
+          )
+        );
+      }
+      lines.add("");
     }
-    final var end = samples.getLast();
-    lines.add("");
     lines.add(
-      "%s for %d minutes: %,d records processed, %,d failed on purpose, %,d never processed, at most %,d keys tracked".formatted(
+      (
+        "%s for %d minutes: %,d records produced, %,d processed, %,d never processed, %,d commits checked, " +
+        "%d visits of a second member, at most %,d keys tracked"
+      ).formatted(
         config.mode(),
-        end.seconds() / 60,
-        end.processed(),
-        end.failed(),
+        samples.isEmpty() ? 0 : samples.getLast().seconds() / 60,
+        produced.sum(),
+        processed.sum(),
         missing,
+        commits.sum(),
+        visits.get(),
         samples.stream().mapToLong(Sample::trackedKeys).max().orElse(0)
       )
     );
-    lines.add(passed ? "PASSED" : "FAILED");
+    lines.add("");
+    problems
+      .stream()
+      .limit(20)
+      .forEach(problem -> lines.add("- " + problem));
+    lines.add(problems.isEmpty() ? "PASSED" : "FAILED");
     Files.write(config.out().resolve("report.md"), lines);
     lines.forEach(System.out::println);
-    return passed;
+    return problems.isEmpty();
   }
 
   private static double median(final List<Sample> samples, final ToDoubleFunction<Sample> figure) {
@@ -434,13 +623,15 @@ public final class SoakHarness {
   // ─────────────────────────── Broker ───────────────────────────────────────
 
   private void createTopics() throws Exception {
-    final var retention = Map.of("retention.ms", "600000", "segment.ms", "120000");
     try (final var admin = Admin.create(clientProperties())) {
       admin
         .createTopics(
           List.of(
-            new NewTopic(TOPIC, PARTITIONS, (short) 1).configs(retention),
-            new NewTopic(DEAD_LETTERS, 1, (short) 1).configs(retention)
+            new NewTopic(TOPIC, PARTITIONS, (short) 1).configs(
+              Map.of("retention.ms", "3600000", "segment.ms", "300000")
+            ),
+            // Read from the beginning when the run ends.
+            new NewTopic(DEAD_LETTERS, 1, (short) 1).configs(Map.of("retention.ms", "-1"))
           )
         )
         .all()
