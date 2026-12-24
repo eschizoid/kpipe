@@ -8,6 +8,9 @@
 #  3. The README's thirty-second example has not drifted from the compiled class it claims to be
 #     (every code line of the README block must appear in ReadmeQuickstart.java).
 #  4. No `///` doc comment has a line split onto a plain `//` line.
+#  5. docs/RUNBOOK.md names only things that exist: metrics with the type and labels they are
+#     exported with, log text, classes, headers, settings, health fields and headings. Its memory
+#     figures and record counts equal the ones the code and RetainedHeapTest have.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 fail=0
@@ -102,6 +105,93 @@ versions=$(grep -ohE 'kpipe-bom:[0-9]+\.[0-9]+\.[0-9]+' README.md docs/MODULES.m
 if [ "$(echo "$versions" | sort -u | wc -l | tr -d ' ')" -ne 1 ] || [ "$(echo "$versions" | wc -l | tr -d ' ')" -ne 3 ]; then
   echo "BOM VERSION MISMATCH (README.md and docs/MODULES.md must name one version, three times):"
   echo "$versions"
+  fail=1
+fi
+
+# --- 5. the runbook names only things that exist ---------------------------------------------
+if ! python3 - <<'PY'
+import pathlib, re, sys
+
+read = lambda path: pathlib.Path(path).read_text()
+runbook = read("docs/RUNBOOK.md")
+consumer = "lib/kpipe-consumer/src/{}/java/io/github/eschizoid/kpipe/consumer/"
+main = "\n".join(p.read_text() for p in pathlib.Path("lib").glob("*/src/main/java/**/*.java"))
+code = re.sub(r"(?m)^\s*//.*$", "", main)
+literals = "\n".join(re.findall(r'"((?:[^"\\\n]|\\.)*)"', re.sub(r'"\s*\+\s*"', "", code)))
+everything = main + "\n".join(p.read_text() for p in pathlib.Path("lib").glob("*/src/test/java/**/*.java"))
+problems = []
+
+
+def check(what, names, exists):
+    problems.extend(f"no such {what}: {name}" for name in sorted(set(names)) if not exists(name))
+
+
+# Metrics: the OBSERVABILITY table gives each instrument's type and unit, which decide its
+# Prometheus name.
+instruments, prometheus = set(), set()
+for name, kind, unit in re.findall(
+    r"^\| `(kpipe\.[a-z_.]+)`\s*\| (\w+)[^|]*\| `([^`]+)`", read("docs/OBSERVABILITY.md"), re.M
+):
+    instruments.add(name)
+    base = name.replace(".", "_") + ("_seconds" if unit == "s" else "")
+    ends = {"Counter": ["_total"], "UpDownCounter": [""], "Histogram": ["_bucket", "_count", "_sum"]}[kind]
+    prometheus.update(base + end for end in ends)
+check("instrument", re.findall(r"`(kpipe\.consumer\.[a-z_.]+)`", runbook), instruments.__contains__)
+check("Prometheus metric", re.findall(r"\bkpipe_consumer_\w+", runbook), prometheus.__contains__)
+labels = {key.replace(".", "_") for key in re.findall(r'stringKey\("([^"]+)"\)', code)}
+check("metric label", re.findall(r"[{,](\w+)=\"", runbook), labels.__contains__)
+
+# Text in backticks with a space and no code in it is a log line. Quote only its fixed part.
+check("log text", re.findall(r"`([A-Z][^`<>()=]* [^`<>()=]*)`", runbook), literals.__contains__)
+check("class", re.findall(r"`([A-Z]\w*[a-z]\w*[A-Z]\w*)`", runbook), lambda n: re.search(rf"\b{n}\b", everything))
+check("header", re.findall(r"`(x-dlq-[a-z-]+)`", runbook), lambda n: f'"{n}"' in code)
+check("setting", re.findall(r"`(with[A-Z]\w+)", runbook), lambda n: f" {n}(" in code)
+
+health = read(consumer.format("main") + "HealthSnapshot.java")
+fields = re.findall(r"health\(\)\.(\w+)\(", runbook) + re.findall(r"`(\w+)` (?:is (?:true|false|`)|has )", runbook)
+check("health field", fields, lambda n: re.search(rf"\b{n}\b(?=[,(\n]| \w)", re.sub(r"(?m)^\s*//.*$", "", health)))
+sources = re.findall(r"^\s+([A-Z_]+)[,;]", read(consumer.format("main") + "PauseSource.java"), re.M)
+check("pause source", re.findall(r"`pauseSources` has `(\w+)`", runbook), lambda n: n.upper() in sources)
+
+slug = lambda heading: re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+headings = {slug(h) for h in re.findall(r"^#+ (.*)$", runbook, re.M)}
+check("heading", re.findall(r"\]\(#([^)]+)\)", runbook), headings.__contains__)
+
+# Numbers the page repeats, computed from the defaults they come from.
+number = lambda path, name: int(re.search(rf"\b{name} = ([\d_]+)", read(path))[1].replace("_", ""))
+watermark = number(consumer.format("main") + "BackpressureController.java", "DEFAULT_HIGH_WATERMARK")
+held = watermark + 500  # Kafka's default max.poll.records
+in_process = number(consumer.format("test") + "RetainedHeapTest.java", "BYTES_PER_PARALLEL_RECORD")
+expected = {
+    "high watermark": f"{watermark:,} by default",
+    "records held": f"up to {held:,} records",
+    "memory without values": f"up to {round(held * in_process / 1e6)} MB",
+    "memory with 20 KB values": f"about {round(held * (in_process + 2 * 20_000) / 1e7) * 10} MB",
+}
+flat = " ".join(runbook.split())
+problems.extend(f"{what}: expected the text '{text}'" for what, text in expected.items() if text not in flat)
+counts = re.findall(r"([\d,]+) (?:with the defaults|records, which is the high watermark)", flat)
+problems.extend(f"says {count} records where the defaults give {held:,}" for count in counts if count != f"{held:,}")
+if len(counts) < 3:
+    problems.append(f"found {len(counts)} of the 3 places that give the number of records held")
+
+limits = dict(re.findall(r"(BYTES_PER_\w+) = ([\d_]+)", read(consumer.format("test") + "RetainedHeapTest.java")))
+rows = {
+    "A record in process": ["BYTES_PER_PARALLEL_RECORD", "BYTES_PER_KEY_ORDERED_RECORD"],
+    "A record that waits in a batch": ["BYTES_PER_BUFFERED_RECORD"],
+    "A key without unfinished records": ["BYTES_PER_IDLE_KEY"],
+}
+for row, names in rows.items():
+    figure = re.search(rf"^\| {row}[^|]*\| (\d+) (KB|bytes)", runbook, re.M)
+    published = int(figure[1]) * (1024 if figure[2] == "KB" else 1) if figure else None
+    for name in names:
+        if published != int(limits[name].replace("_", "")):
+            problems.append(f"'{row}' says {published} bytes, but {name} is {limits[name]}")
+
+print("\n".join(f"RUNBOOK: {p}" for p in problems), end="\n" if problems else "")
+sys.exit(1 if problems else 0)
+PY
+then
   fail=1
 fi
 
