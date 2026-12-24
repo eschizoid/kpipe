@@ -29,7 +29,7 @@ package io.github.eschizoid.kpipe.consumer;
 /// setter — removed in this release per the no-deprecation policy; callers migrate to
 /// `withProcessingMode(...)` directly.
 public enum ProcessingMode {
-  /// One record at a time per partition, in offset order.
+  /// One record at a time for the whole consumer, in offset order within each partition.
   SEQUENTIAL,
   /// Virtual thread per record. No ordering.
   PARALLEL,
