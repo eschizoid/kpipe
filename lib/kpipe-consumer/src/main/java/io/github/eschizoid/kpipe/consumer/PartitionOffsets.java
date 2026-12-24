@@ -88,7 +88,7 @@ final class PartitionOffsets {
   /// @param offset the offset
   synchronized void track(final long offset) {
     final var highest = highestTracked;
-    if (offset <= highest || ++tracksSinceDrain >= TRACKS_PER_DRAIN) drain();
+    if (++tracksSinceDrain >= TRACKS_PER_DRAIN) drain();
     pending.add(offset);
     if (offset > highest) highestTracked = offset;
   }
