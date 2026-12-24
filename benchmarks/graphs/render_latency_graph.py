@@ -11,7 +11,7 @@ import math
 import os
 from xml.sax.saxutils import escape
 
-from summarize_latency import behind, describe, estimate, load
+from summarize_latency import behind, describe, estimate, lateness, load
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument("results", nargs="+", help="one results JSON per run")
@@ -52,7 +52,7 @@ def panel(x0, y0, key, arms):
     late = [arm for arm in ARMS if behind(arms[arm])]
     shown = [arm for arm in ARMS if arm not in late]
     for i, arm in enumerate(late):
-        text(x0 + 16, y0 + 44 + 14 * i, f"{ARMS[arm][0]} did not keep up in {behind(arms[arm])} of {len(runs)} runs", "warn")
+        text(x0 + 16, y0 + 44 + 14 * i, f"{ARMS[arm][0]} {lateness(arms[arm])}", "warn")
     data = {(arm, figure): estimate([r[figure] for r in arms[arm]]) for arm in shown for figure in FIGURES}
     highest = max(high for _, _, high in data.values())
     step = 10 ** math.floor(math.log10(highest / 4))

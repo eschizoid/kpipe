@@ -5,8 +5,8 @@
 
 Each run counts as one observation, however many records it measured, because the records of one
 run share a JVM and a machine. The tables show the median of the runs and an interval that contains
-the true median with at least 99% confidence. The interval assumes nothing about how the runs are
-distributed, so a machine that stalls does not distort it. Standard library only.
+the true median with at least 99% confidence. The interval assumes that the runs are independent and
+nothing about how they are distributed, so it stands a few machines that stall. Standard library only.
 """
 import json
 import math
@@ -42,6 +42,8 @@ def load(paths):
         sys.exit("two runs have the same seed")
     if len({(run["warmupSeconds"], run["measuredSeconds"]) for run in runs}) != 1:
         sys.exit("the runs did not all warm up and measure for the same time")
+    if len({(run["commit"], run["jdk"], run["cpus"]) for run in runs}) != 1:
+        sys.exit("the runs differ in commit, JDK or number of CPUs")
     cells = {}
     for run in runs:
         for result in run["results"]:
@@ -59,6 +61,12 @@ def behind(results):
     return sum(not result["keptUp"] for result in results)
 
 
+def lateness(results):
+    """What to say about an arm that could not keep up."""
+    rates = [result["processedPerSecond"] for result in results if not result["keptUp"]]
+    return f"did not keep up in {len(rates)} of {len(results)} runs, processed {statistics.median(rates):.0f} records/s"
+
+
 def describe(key):
     rate, work, keys = key
     return f"{rate:,} records/s, {f'{work / 1000:g} ms of' if work else 'no'} work, {keys:,} keys"
@@ -66,17 +74,17 @@ def describe(key):
 
 def main(paths):
     runs, cells = load(paths)
-    print(f"{len(runs)} runs, JDK {', '.join(sorted({run['jdk'] for run in runs}))}, "
+    print(f"{len(runs)} runs, JDK {runs[0]['jdk']}, "
           f"{runs[0]['warmupSeconds']} s warm-up and {runs[0]['measuredSeconds']} s measured each. "
-          "Milliseconds: the median of the runs and its 99% interval. The last column is the median of a record "
-          "minus the raw consumer's in the same run.")
+          "Milliseconds: the median of the runs and its 99% interval. The last column takes the "
+          "raw consumer's p50 off the arm's p50 in each run first.")
     for key, arms in cells.items():
         print(f"\n### {describe(key)}\n")
         print("| Arm | p50 | p95 | p99 | p99.9 | p50 added to raw |")
         print("| --- | ---: | ---: | ---: | ---: | ---: |")
         for arm, results in sorted(arms.items()):
             if behind(results):
-                print(f"| `{arm}` | did not keep up in {behind(results)} of {len(runs)} runs | | | | |")
+                print(f"| `{arm}` | {lateness(results)} | | | | |")
                 continue
             figures = " | ".join("{:.2f} ({:.2f} to {:.2f})".format(*estimate([r[figure] for r in results]))
                                  for figure in FIGURES)

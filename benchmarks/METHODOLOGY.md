@@ -234,7 +234,7 @@ error bars. It takes no inputs.
 gh workflow run latency.yaml
 ```
 
-One run on your own machine needs Docker and takes about 35 minutes with the defaults, which are shown here:
+One run on your own machine needs Docker and takes over half an hour with the defaults, which are shown here:
 
 ```bash
 ./gradlew :benchmarks:perRecordLatency \
@@ -265,9 +265,11 @@ Reading the numbers:
   One run counts as one observation, however many records it measured. The interval assumes no distribution. JMH's error
   does, and one shared runner that stalls for 100 ms makes it larger than the figure itself.
 - An arm that has more than a second of records left to process cannot keep up with the load. It has no percentiles,
-  because they would describe how long the run was.
-- The figures include the producer, the broker in Docker and the network between them. `rawVirtualThreads` has the same
-  costs without a framework, so compare the other arms with it. It commits no offsets.
+  because they would describe how long the run was. The summary says how many records it processed per second instead.
+- The figures include the producer, the broker in Docker and the network between them, and so does `rawVirtualThreads`,
+  a consumer without a framework that starts a virtual thread per record. It commits no offsets.
+- What an arm adds to the raw consumer is not all overhead. In `SEQUENTIAL` a record waits for the ones before it, and
+  in `KEY_ORDERED` for the ones with the same key. That wait is what the order costs, and it grows with the load.
 - The producer and the consumer share a JVM, because `System.nanoTime()` values of two JVMs cannot be compared.
 - The work is a wait, like a call to a database. Work that uses the CPU behaves differently once the cores are busy.
 - The last column compares an arm with the raw consumer in the same run, so differences between machines cancel out.

@@ -72,8 +72,8 @@ Per-record time (ms), lower is better. Reported at `workMicros=100` (typical loc
 ## Record latency — PerRecordLatencyHarness
 
 How long a single record takes (ms), lower is better, from the 20 runs of the Latency workflow. Paste the tables that
-`benchmarks/graphs/summarize_latency.py` prints, keep one JSON per run in `latency/` next to this file, and draw the
-graph with `benchmarks/graphs/render_latency_graph.py`.
+`benchmarks/graphs/summarize_latency.py` prints, keep the JSON of each run as `latency/<seed>.json` next to this file,
+and draw the graph with `benchmarks/graphs/render_latency_graph.py`.
 
 ### Observations
 
