@@ -93,4 +93,6 @@ tasks.test {
   minHeapSize = "1g"
   maxHeapSize = "4g"
   maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(2)
+  // How long MemoryOrderingTest runs; the arm64 CI job raises it.
+  providers.gradleProperty("memoryOrderingRounds").orNull?.let { systemProperty("kpipe.memoryOrderingRounds", it) }
 }

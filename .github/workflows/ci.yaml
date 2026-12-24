@@ -132,3 +132,28 @@ jobs:
           path: build/fray/fray-report
           if-no-files-found: ignore
           overwrite: true
+
+  memory-ordering:
+    # An arm64 CPU reorders memory accesses that x86 keeps in order, and Fray does not model
+    # reordering, so this is the only job that can catch a missing volatile or a write published
+    # too early. ubuntu-24.04-arm is a standard runner, free for public repositories.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: "graalvm"
+          java-version: "25"
+          cache: "gradle"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6.4.1
+
+      - name: Memory ordering on arm64
+        run: |
+          ./gradlew --no-daemon --stacktrace :lib:kpipe-consumer:test \
+            --tests '*MemoryOrderingTest' -PmemoryOrderingRounds=5000
