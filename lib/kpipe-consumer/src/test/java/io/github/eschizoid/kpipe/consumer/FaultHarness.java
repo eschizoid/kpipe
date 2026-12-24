@@ -416,11 +416,16 @@ final class FaultHarness {
     props.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
     props.put(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, (int) timeout.toMillis());
     props.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, (int) timeout.toMillis());
-    try (final var admin = Admin.create(props)) {
+    final var admin = Admin.create(props);
+    try {
       admin.describeCluster().nodes().get(timeout.toMillis(), TimeUnit.MILLISECONDS);
       return true;
     } catch (final Exception e) {
       return false;
+    } finally {
+      // Without a limit, close() can wait for an answer the fault swallowed until the broker drops
+      // the idle connection, which takes ten minutes. The fault would last that long too.
+      admin.close(Duration.ZERO);
     }
   }
 
