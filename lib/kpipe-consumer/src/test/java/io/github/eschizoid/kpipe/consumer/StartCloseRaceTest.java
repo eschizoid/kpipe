@@ -116,13 +116,16 @@ class StartCloseRaceTest {
     final var kafka = new RewindableMockConsumer(List.of(record()), 1);
     final var consumer = builder(kafka)
       .withOffsetManager(offsets)
-      .withWaitForMessagesTimeout(Duration.ofMillis(50))
+      .withWaitForMessagesTimeout(Duration.ofHours(1))
       .withThreadTerminationTimeout(Duration.ofMillis(50))
       .build();
     final var start = run(consumer::start);
     assertTrue(starting.await(WAIT.toSeconds(), TimeUnit.SECONDS));
 
-    run(consumer::close).get(WAIT.toSeconds(), TimeUnit.SECONDS);
+    run(() -> assertFalse(consumer.shutdownGracefully(Duration.ZERO), "nothing is closed yet")).get(
+      WAIT.toSeconds(),
+      TimeUnit.SECONDS
+    );
     assertFalse(kafka.closed(), "the start still uses it");
     proceed.countDown();
     start.get(WAIT.toSeconds(), TimeUnit.SECONDS);
