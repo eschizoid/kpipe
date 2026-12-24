@@ -27,6 +27,7 @@ you run the collector from [`infra/observability/`](../infra/observability).
 - The second alert fires about 10 minutes after the last consumer of the group stops, because the collector keeps the
   last value for 5 minutes. It does not fire while any consumer of the group still runs, so also alert on containers
   that restart.
+- The dead-letter alert can also fire once after Prometheus or the collector was down for more than 5 minutes.
 - Consumers of the same group and topic in one process share their metrics. A consumer that stops receiving records can
   therefore be hidden by another one that still receives them.
 
@@ -40,17 +41,17 @@ end in `_total`, so `kpipe.consumer.dlq.failed` is `kpipe_consumer_dlq_failed_to
 
 ## No records are consumed
 
-First, find out which of these states the consumer is in. The health endpoint and `handle.health()` show it directly. If
-you can't reach them, use the metric or the log line.
+First, find out which of these states the consumer is in. The health endpoint shows it in lowercase, and
+`handle.health()` shows it in capitals. If you can't reach them, use the metric or the log line.
 
-| State                         | `health()`                           | Metric                                                 | Log line                       |
-| ----------------------------- | ------------------------------------ | ------------------------------------------------------ | ------------------------------ |
-| Stopped                       | `running` is false                   | `kpipe.consumer.records.in_flight` is missing          | See step 1                     |
-| Kafka polls fail              | `pollsFailing` is true               | `kpipe.consumer.poll.failures` went up                 | `Kafka poll failed`            |
-| Circuit breaker open          | `pauseSources` has `circuit_breaker` | `kpipe.consumer.circuit_breaker.state` is 1 for `open` | `Circuit breaker tripped`      |
-| Too many unfinished records   | `pauseSources` has `backpressure`    | `kpipe.consumer.backpressure.time` keeps rising        | `Backpressure triggered`       |
-| Paused by your code           | `pauseSources` has `manual`          | None                                                   | None                           |
-| Out of keys, in `KEY_ORDERED` | None                                 | None                                                   | `KEY_ORDERED dispatch stalled` |
+| State                         | `health()`                        | Metric                                                                 | Log line                       |
+| ----------------------------- | --------------------------------- | ---------------------------------------------------------------------- | ------------------------------ |
+| Stopped                       | `running` is false                | `kpipe.consumer.records.in_flight` is missing 5 minutes after the stop | See step 1                     |
+| Kafka polls fail              | `pollsFailing` is true            | `kpipe.consumer.poll.failures` went up                                 | `Kafka poll failed`            |
+| Circuit breaker open          | `circuitBreaker` is `open`        | `kpipe.consumer.circuit_breaker.state` is 1 for `open`                 | `Circuit breaker tripped`      |
+| Too many unfinished records   | `pauseSources` has `backpressure` | `kpipe.consumer.backpressure.time` keeps rising                        | `Backpressure triggered`       |
+| Paused by your code           | `pauseSources` has `manual`       | None                                                                   | None                           |
+| Out of keys, in `KEY_ORDERED` | None                              | None                                                                   | `KEY_ORDERED dispatch stalled` |
 
 1. If the consumer stopped, find the last WARNING or ERROR line from `KPipeConsumer`.
    - `Kafka poll failed in a way this client cannot recover from` comes with the cause. With a
@@ -71,12 +72,15 @@ you can't reach them, use the metric or the log line.
 
 ## Records fail
 
-The `kpipe.consumer.records.failed` metric counts the records that failed after their retries. KPipe commits their
-offsets and continues with the next records. What happens to a failed record depends on your configuration.
+The `kpipe.consumer.records.failed` metric counts the records that failed after their retries, or at once if a retry
+cannot help. KPipe commits their offsets and continues with the next records. What happens to a failed record depends on
+your configuration.
 
-- With a dead-letter topic, KPipe stores the record there, and `kpipe.consumer.dlq.sent` counts it.
-- Without one, KPipe calls your error handler and skips the record. The default handler only logs a warning. To process
-  a skipped record again, read it from the source topic.
+- With a dead-letter topic, KPipe stores the record there, and `kpipe.consumer.dlq.sent` counts it. If that send fails,
+  KPipe does not commit the offset, as described in [Dead-letter sends fail](#dead-letter-sends-fail).
+- Without one, KPipe calls your error handler and skips the record. The default handler only logs a warning, which
+  contains `Record failed for good` and then the topic, the partition and the offset. To process the record again, read
+  it from there.
 
 If you have a dead-letter topic, follow these steps.
 
@@ -114,13 +118,16 @@ in a system that your sink calls.
 
 1. Check the systems that your sink calls, and fix the one that fails. The log line `Circuit breaker tripped` shows the
    failure rate.
-2. If the repair takes long, call `pause()` or stop the consumer. After each `openDuration`, KPipe fetches records again
-   to test the system, and the ones that fail go to the dead-letter topic, or are skipped if you have none.
-   - In `SEQUENTIAL` mode, each test sends at most the rest of one poll.
-   - In `PARALLEL` and `KEY_ORDERED` mode, each test can send as many records as the high watermark plus one poll, which
-     is 10,500 with the defaults.
-3. Wait for `openDuration` after the repair. The breaker closes when the first record succeeds. You do not need to
-   restart a consumer that is still running.
+2. If the repair takes long, stop the consumer from testing the system. After each `openDuration`, KPipe fetches records
+   again, and the ones that fail go to the dead-letter topic, or are skipped if you have none. In `SEQUENTIAL` mode,
+   each test can fail the rest of one poll. In the other modes, it can fail as many records as the high watermark plus
+   one poll, which is 10,500 with the defaults.
+   - Set the number of replicas of your deployment to zero. Do not only stop the consumer, because Kubernetes then
+     restarts the container and the tests continue.
+   - If your code builds a `KPipeConsumer` itself, you can call `pause()` instead. While it is paused, the consumer
+     reports that it is healthy, although it does not consume.
+3. After the repair, set the number of replicas back, or call `resume()` if you paused. If you did neither, wait for
+   `openDuration`. The breaker closes when the first record succeeds.
 4. Replay the records in the dead-letter topic, as described in [Records fail](#records-fail).
 
 Do not restart a consumer because its breaker is open, and do not use `health().healthy()` for a Kubernetes liveness
@@ -155,7 +162,8 @@ stays there while later records are processed. No record is lost, but a restart 
 4. If neither metric changed, a call in your code probably hangs. Run
    `jcmd <pid> Thread.dump_to_file -overwrite /tmp/threads.txt` and search the file for your operator or sink. Do not
    use `jstack`, because it does not list virtual threads. If the image has no `jcmd`, run it from a container with a
-   JDK of the same version that shares the pod's processes and user.
+   JDK of the same version that shares the pod's processes and user. The file is then at
+   `/proc/<pid>/root/tmp/threads.txt`.
 5. Restart the consumer to process the record again, and add a timeout to the call that hung. KPipe does not stop a call
    in your code.
 

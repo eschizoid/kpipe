@@ -9,8 +9,8 @@
 #     (every code line of the README block must appear in ReadmeQuickstart.java).
 #  4. No `///` doc comment has a line split onto a plain `//` line.
 #  5. docs/RUNBOOK.md names only things that exist: metrics with the type and labels they are
-#     exported with, log text, exceptions, headers, settings, health fields and headings. Its
-#     memory figures equal the limits in RetainedHeapTest.
+#     exported with, log text, classes, headers, settings, health fields and headings. Its memory
+#     figures and record counts equal the ones the code and RetainedHeapTest have.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 fail=0
@@ -117,7 +117,7 @@ runbook = read("docs/RUNBOOK.md")
 consumer = "lib/kpipe-consumer/src/{}/java/io/github/eschizoid/kpipe/consumer/"
 main = "\n".join(p.read_text() for p in pathlib.Path("lib").glob("*/src/main/java/**/*.java"))
 code = re.sub(r"(?m)^\s*//.*$", "", main)
-literals = re.sub(r'"\s*\+\s*"', "", code)
+literals = "\n".join(re.findall(r'"((?:[^"\\\n]|\\.)*)"', re.sub(r'"\s*\+\s*"', "", code)))
 everything = main + "\n".join(p.read_text() for p in pathlib.Path("lib").glob("*/src/test/java/**/*.java"))
 problems = []
 
@@ -156,6 +156,21 @@ check("pause source", re.findall(r"`pauseSources` has `(\w+)`", runbook), lambda
 slug = lambda heading: re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
 headings = {slug(h) for h in re.findall(r"^#+ (.*)$", runbook, re.M)}
 check("heading", re.findall(r"\]\(#([^)]+)\)", runbook), headings.__contains__)
+
+# Numbers the page repeats, computed from the defaults they come from.
+number = lambda path, name: int(re.search(rf"\b{name} = ([\d_]+)", read(path))[1].replace("_", ""))
+watermark = number(consumer.format("main") + "BackpressureController.java", "DEFAULT_HIGH_WATERMARK")
+held = watermark + 500  # Kafka's default max.poll.records
+in_process = number(consumer.format("test") + "RetainedHeapTest.java", "BYTES_PER_PARALLEL_RECORD")
+expected = {
+    "high watermark": f"{watermark:,} by default",
+    "records held": f"up to {held:,} records",
+    "records one test can fail": f"which is {held:,} with the defaults",
+    "memory without values": f"up to {round(held * in_process / 1e6)} MB",
+    "memory with 20 KB values": f"about {round(held * (in_process + 2 * 20_000) / 1e7) * 10} MB",
+}
+flat = " ".join(runbook.split())
+problems.extend(f"{what}: expected the text '{text}'" for what, text in expected.items() if text not in flat)
 
 limits = dict(re.findall(r"(BYTES_PER_\w+) = ([\d_]+)", read(consumer.format("test") + "RetainedHeapTest.java")))
 rows = {
