@@ -117,9 +117,6 @@ public class KPipeConsumer implements AutoCloseable {
   private final Set<String> deniedTopics = new HashSet<>();
   /// Whether the consumer uses Kafka's `consumer` group protocol rather than `classic`.
   private final boolean consumerGroupProtocol;
-  /// Whether this consumer has been assigned a partition since it started. Consumer thread only.
-  private boolean everAssigned;
-
   /// The last step taken to be assigned topics that are allowed again. Consumer thread only.
   private Rejoin rejoin = Rejoin.NONE;
 
@@ -1324,7 +1321,6 @@ public class KPipeConsumer implements AutoCloseable {
       if (pollFailures.quiet()) checkPollsRecovered();
       final var records = kafkaConsumer.poll(timeout);
       pollFailures.returned(!records.isEmpty());
-      if (!everAssigned) everAssigned = !kafkaConsumer.assignment().isEmpty();
       return records;
     } catch (final WakeupException e) {
       // Expected during shutdown, no need to log
@@ -1383,14 +1379,15 @@ public class KPipeConsumer implements AutoCloseable {
   ///
   /// - A denied topic, which the client keeps asking for.
   /// - A lost membership, because the client joins again by itself.
-  /// - Denied access before the first assignment, because the client is then still trying to join.
+  /// - Denied access before the client has sent its group a heartbeat, because it is then still
+  ///   looking for the group's coordinator and keeps trying.
   private boolean endsTheClient(final Exception failure) {
     if (failure instanceof FencedInstanceIdException) return true;
     if (!consumerGroupProtocol) return false;
     return switch (failure) {
       case RetriableException _, TopicAuthorizationException _ -> false;
       case UnknownMemberIdException _, StaleMemberEpochException _ -> false;
-      case AuthenticationException _, GroupAuthorizationException _ -> everAssigned;
+      case AuthenticationException _, GroupAuthorizationException _ -> secondsSinceHeartbeat().orElse(-1) >= 0;
       case ApiException _ -> true;
       default -> false;
     };
@@ -1442,7 +1439,16 @@ public class KPipeConsumer implements AutoCloseable {
   /// not hold: a live member also sends none while its coordinator is down or a record holds up the
   /// poll loop. So a missing heartbeat keeps the consumer unhealthy and never stops it.
   private boolean heartbeatSentSinceFailure() {
-    final var secondsAgo = kafkaConsumer
+    final var secondsAgo = secondsSinceHeartbeat();
+    // A client without the metric cannot tell.
+    if (secondsAgo.isEmpty()) return true;
+    return secondsAgo.getAsLong() >= 0 && secondsAgo.getAsLong() < pollFailures.sinceFailure().toSeconds();
+  }
+
+  /// Seconds since the client last sent its group a heartbeat, below zero when it never did, or
+  /// empty when the client does not have the metric.
+  private OptionalLong secondsSinceHeartbeat() {
+    return kafkaConsumer
       .metrics()
       .entrySet()
       .stream()
@@ -1451,9 +1457,6 @@ public class KPipeConsumer implements AutoCloseable {
       .filter(Number.class::isInstance)
       .mapToLong(seconds -> ((Number) seconds).longValue())
       .findFirst();
-    // Below zero means that the client never sent one. A client without the metric cannot tell.
-    if (secondsAgo.isEmpty()) return true;
-    return secondsAgo.getAsLong() >= 0 && secondsAgo.getAsLong() < pollFailures.sinceFailure().toSeconds();
   }
 
   private boolean allowed(final String topic) {

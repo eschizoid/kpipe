@@ -27,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
@@ -119,6 +120,43 @@ class DeniedTopicIntegrationTest {
     }
   }
 
+  /// The group may be looked up but not joined, so its coordinator rejects the first heartbeat. The
+  /// client never recovers from that, even once the group is allowed.
+  @Test
+  void aConsumerThatMayNotJoinItsGroupStops() throws Exception {
+    final var name = "denied-join";
+    topicWithOneRecord(name);
+    deny(ResourceType.GROUP, name);
+    permit(ResourceType.GROUP, name, AclOperation.DESCRIBE);
+    try (final var consumer = consumer(name, consumerProperties(name, "consumer"))) {
+      consumer.start();
+
+      assertTrue(consumer.awaitShutdown(RECOVERY), "the consumer stops");
+      assertFalse(consumer.health().healthy());
+    }
+  }
+
+  /// While the group may not even be looked up, the client keeps trying, so a consumer that starts
+  /// before its ACLs are in place waits for them.
+  @ParameterizedTest
+  @ValueSource(strings = { "classic", "consumer" })
+  void aConsumerStartedBeforeItsGroupIsAllowedWaitsForIt(final String protocol) throws Exception {
+    final var name = "late-group-" + protocol;
+    topicWithOneRecord(name);
+    final var denied = deny(ResourceType.GROUP, name);
+    try (final var consumer = consumer(name, consumerProperties(name, protocol))) {
+      consumer.start();
+      TestAwaits.pollUntil(() -> consumer.metrics().pollFailures() >= 3L, RECOVERY, "it keeps trying");
+
+      allow(denied);
+      TestAwaits.pollUntil(
+        () -> consumer.metrics().records().processed() == 1L && consumer.health().healthy(),
+        RECOVERY,
+        "it joins once allowed"
+      );
+    }
+  }
+
   /// A member without a partition gets the error only once and then returns empty polls.
   @Test
   void anIdleMemberWhoseGroupIsDeniedIsNeverHealthyAgain() throws Exception {
@@ -168,9 +206,22 @@ class DeniedTopicIntegrationTest {
   }
 
   private AclBinding deny(final ResourceType type, final String name) throws Exception {
+    return bind(type, name, AclOperation.READ, AclPermissionType.DENY);
+  }
+
+  private void permit(final ResourceType type, final String name, final AclOperation operation) throws Exception {
+    bind(type, name, operation, AclPermissionType.ALLOW);
+  }
+
+  private AclBinding bind(
+    final ResourceType type,
+    final String name,
+    final AclOperation operation,
+    final AclPermissionType permission
+  ) throws Exception {
     final var binding = new AclBinding(
       new ResourcePattern(type, name, PatternType.LITERAL),
-      new AccessControlEntry("User:ANONYMOUS", "*", AclOperation.READ, AclPermissionType.DENY)
+      new AccessControlEntry("User:ANONYMOUS", "*", operation, permission)
     );
     admin.createAcls(List.of(binding)).all().get(30, TimeUnit.SECONDS);
     return binding;

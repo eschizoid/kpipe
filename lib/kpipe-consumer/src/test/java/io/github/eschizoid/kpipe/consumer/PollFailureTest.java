@@ -268,19 +268,20 @@ class PollFailureTest {
     assertStops(new UnreleasedInstanceIdException("another member has this group.instance.id"), "consumer");
   }
 
-  /// A client whose access is denied before it has joined is still trying to join; one that had
-  /// joined has left the group for good.
+  /// Before its first heartbeat the client is still looking for its group and keeps trying. After
+  /// one, a denied group has rejected the member for good, whether or not it had a partition.
   @Test
-  void deniedGroupAccessStopsOnlyAConsumerThatHadJoined() throws InterruptedException {
+  void deniedGroupAccessStopsOnlyAConsumerThatHasSentAHeartbeat() throws InterruptedException {
+    kafka.failure.set(new GroupAuthorizationException("denied"));
+    kafka.secondsSinceHeartbeat.set(-1);
     try (final var consumer = consumer("consumer", ProcessingMode.PARALLEL)) {
-      kafka.failure.set(new GroupAuthorizationException("denied"));
       consumer.start();
       TestAwaits.pollUntil(() -> consumer.metrics().pollFailures() >= 3L, AWAIT, "it keeps trying to join");
+      assertTrue(consumer.isRunning());
 
-      kafka.failure.set(null);
-      TestAwaits.pollUntil(() -> consumer.metrics().records().processed() == 1L, AWAIT, "the record processed");
-      kafka.failure.set(new GroupAuthorizationException("denied"));
+      kafka.secondsSinceHeartbeat.set(0);
       assertTrue(consumer.awaitShutdown(AWAIT), "the consumer stops");
+      assertEquals(0L, consumer.metrics().records().received(), "it never had a partition");
     }
   }
 
