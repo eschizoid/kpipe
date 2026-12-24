@@ -31,6 +31,7 @@ import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.utility.DockerImageName;
@@ -150,7 +151,7 @@ public final class SoakHarness {
   public static void main(final String[] args) throws Exception {
     final var config = Config.fromSystemProperties();
     System.out.println("Soak: " + config);
-    boolean passed;
+    var passed = false;
     try (
       final var kafka = new KafkaContainer(DockerImageName.parse("apache/kafka:" + KAFKA_VERSION))
         // Old segments go away within minutes, so the disk does not fill up.
@@ -159,22 +160,26 @@ public final class SoakHarness {
     ) {
       kafka.start();
       passed = new SoakHarness(config, kafka.getBootstrapServers()).run();
+    } catch (final Throwable e) {
+      e.printStackTrace();
+    } finally {
+      // Also ends whatever a failed run left behind.
+      System.exit(passed ? 0 : 1);
     }
-    System.exit(passed ? 0 : 1);
   }
 
   private boolean run() throws Exception {
     createTopics();
     Files.createDirectories(config.out());
     final var samples = new ArrayList<Sample>();
-    final var producer = Thread.ofPlatform().name("soak-producer").start(this::produce);
+    final var producer = Thread.ofPlatform().daemon().name("soak-producer").start(this::produce);
     final long missing;
     try (
       final var consumer = consumer();
       final var csv = Files.newBufferedWriter(config.out().resolve("samples.csv"))
     ) {
       consumer.start();
-      final var visitor = Thread.ofPlatform().name("soak-visitor").start(this::comeAndGo);
+      final var visitor = Thread.ofPlatform().daemon().name("soak-visitor").start(this::comeAndGo);
       csv.write(Sample.HEADER + "\n");
       final var started = System.nanoTime();
       while (System.nanoTime() - started < config.length().toNanos()) {
@@ -219,6 +224,8 @@ public final class SoakHarness {
     final var props = clientProperties();
     props.put("group.id", TOPIC);
     props.put("auto.offset.reset", "earliest");
+    props.put("key.deserializer", ByteArrayDeserializer.class.getName());
+    props.put("value.deserializer", ByteArrayDeserializer.class.getName());
     final var attempts = ThreadLocal.<Integer>withInitial(() -> 0);
     return KPipeConsumer.builder()
       .withProperties(props)
