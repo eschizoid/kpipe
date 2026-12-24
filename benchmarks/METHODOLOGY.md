@@ -247,7 +247,7 @@ One run on your own machine needs Docker and takes about 35 minutes with the def
 
 A load is `records per second:microseconds of work:number of keys`. There is one more arm, `confluentUnordered`. The
 results go to `benchmarks/build/results/per-record-latency/results.json` (`-Platency.output=<path>` to change it), and
-`python3 benchmarks/summarize_latency.py <files>` puts 3 to 20 runs with different seeds together.
+`python3 benchmarks/graphs/summarize_latency.py <files>` puts 3 to 20 runs with different seeds together.
 
 How it works:
 

@@ -56,4 +56,4 @@ jobs:
       - name: Summary
         run: |
           set -o pipefail
-          python3 benchmarks/summarize_latency.py runs/*/results.json | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 benchmarks/graphs/summarize_latency.py runs/*/results.json | tee -a "$GITHUB_STEP_SUMMARY"

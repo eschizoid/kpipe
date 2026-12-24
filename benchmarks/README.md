@@ -160,6 +160,13 @@ python3 benchmarks/graphs/render_parallel_processing_graph.py benchmarks/results
   --host "<machine>" --capture "<date>"
 ```
 
+The latency graph comes from the ten JSON files of a Latency workflow run:
+
+```bash
+python3 benchmarks/graphs/render_latency_graph.py benchmarks/results/<date>/latency/*.json \
+  --host "<machine>" --capture "<date>"
+```
+
 ## Profiling (parallel suite)
 
 Keep the target fixed and attach a profiler. CPI/hardware counters are Linux-only (`perfnorm`); macOS can't supply them
