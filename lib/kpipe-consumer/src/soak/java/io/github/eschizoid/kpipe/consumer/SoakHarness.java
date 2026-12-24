@@ -24,9 +24,11 @@ import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.ToDoubleFunction;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
-import jdk.jfr.consumer.RecordingStream;
+import javax.management.ObjectName;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.OffsetSpec;
@@ -71,6 +73,10 @@ public final class SoakHarness {
   private static final Duration MEMBER_EVERY = Duration.ofSeconds(Integer.getInteger("soak.memberEverySeconds", 300));
   private static final Duration MEMBER_STAYS = MEMBER_EVERY.dividedBy(5);
   private static final Duration DRAIN = Duration.ofMinutes(5);
+  /// A histogram line for virtual threads: its number, the instances, their bytes and the class.
+  private static final Pattern VIRTUAL_THREADS = Pattern.compile(
+    "^\\s*\\d+:\\s+(\\d+)\\s+\\d+\\s+java\\.lang\\.(?:VirtualThread|ThreadBuilders\\$BoundVirtualThread)(?:\\s|$)"
+  );
 
   /// The run whose commits [CommitCheck] checks. Kafka creates that class itself, so it cannot be
   /// handed the run.
@@ -167,7 +173,6 @@ public final class SoakHarness {
   private final LongAdder produced = new LongAdder();
   private final LongAdder processed = new LongAdder();
   private final LongAdder commits = new LongAdder();
-  private final LongAdder virtualThreads = new LongAdder();
   private final AtomicInteger visits = new AtomicInteger();
   private long deadLettersRead;
   private volatile boolean secondMember;
@@ -217,11 +222,11 @@ public final class SoakHarness {
     checked = this;
     createTopics();
     Files.createDirectories(config.out());
+    Files.deleteIfExists(config.out().resolve("histogram-first.txt"));
     final var samples = new ArrayList<Sample>();
     final var producer = background("soak-producer", this::produce);
     final long missing;
     try (
-      final var _ = countVirtualThreads();
       final var consumer = consumer();
       final var csv = Files.newBufferedWriter(config.out().resolve("samples.csv"))
     ) {
@@ -441,10 +446,12 @@ public final class SoakHarness {
     if (commits.sum() == 0) problems.add("no commit was checked");
   }
 
-  private Sample sample(final KPipeConsumer consumer, final long started) {
+  private Sample sample(final KPipeConsumer consumer, final long started) throws Exception {
     final var before = secondMember;
     final var visitsBefore = visits.get();
     final var metrics = consumer.metrics();
+    final var virtualThreads = virtualThreads(histogram());
+    // The histogram itself is garbage by now.
     System.gc();
     final var heapMb = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed() / (1024.0 * 1024.0);
     final var threads = ManagementFactory.getThreadMXBean().getThreadCount();
@@ -454,7 +461,7 @@ public final class SoakHarness {
       before || secondMember || visitsBefore != visits.get(),
       heapMb,
       threads,
-      virtualThreads.sum(),
+      virtualThreads,
       files,
       consumer.topKeyQueueDepths(Integer.MAX_VALUE).size(),
       metrics.inFlight(),
@@ -462,18 +469,31 @@ public final class SoakHarness {
     );
   }
 
-  /// Keeps count of the virtual threads that are alive. A thread dump would list them, but taking
-  /// one on JDK 25 while virtual threads start and end can crash the JVM (JDK-8364343).
-  private RecordingStream countVirtualThreads() {
-    final var events = new RecordingStream();
-    events.setOrdered(false);
-    events.setMaxAge(Duration.ofMinutes(1));
-    events.enable("jdk.VirtualThreadStart").withoutStackTrace();
-    events.enable("jdk.VirtualThreadEnd").withoutStackTrace();
-    events.onEvent("jdk.VirtualThreadStart", _ -> virtualThreads.increment());
-    events.onEvent("jdk.VirtualThreadEnd", _ -> virtualThreads.decrement());
-    events.startAsync();
-    return events;
+  /// Counts the live objects of each class, after a full garbage collection. The first and the last
+  /// histogram of a run are kept: when the heap grew, comparing them shows with what.
+  private String histogram() throws Exception {
+    final var histogram = (String) ManagementFactory.getPlatformMBeanServer().invoke(
+      new ObjectName("com.sun.management:type=DiagnosticCommand"),
+      "gcClassHistogram",
+      new Object[] { new String[0] },
+      new String[] { String[].class.getName() }
+    );
+    final var first = config.out().resolve("histogram-first.txt");
+    if (Files.notExists(first)) Files.writeString(first, histogram);
+    Files.writeString(config.out().resolve("histogram-last.txt"), histogram);
+    return histogram;
+  }
+
+  /// The virtual threads that are alive. A thread dump would list them, but taking one on JDK 25
+  /// while virtual threads start and end can crash the JVM (JDK-8364343), and counting their start
+  /// and end events takes more heap than the leaks this run looks for.
+  private static long virtualThreads(final String histogram) {
+    return histogram
+      .lines()
+      .map(VIRTUAL_THREADS::matcher)
+      .filter(Matcher::find)
+      .mapToLong(line -> Long.parseLong(line.group(1)))
+      .sum();
   }
 
   /// Waits until each record the broker has was processed or is in the dead-letter topic.

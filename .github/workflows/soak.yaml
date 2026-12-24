@@ -64,5 +64,6 @@ jobs:
           path: |
             lib/kpipe-consumer/build/soak/report.md
             lib/kpipe-consumer/build/soak/samples.csv
+            lib/kpipe-consumer/build/soak/histogram-*.txt
             lib/kpipe-consumer/hs_err*.log
           retention-days: 90
