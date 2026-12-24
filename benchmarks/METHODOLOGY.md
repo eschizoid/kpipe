@@ -11,7 +11,7 @@ a single number from a single run, read this first.
 | `AvroPipelineBenchmark`              | What does zero-copy magic-byte handling save vs `Arrays.copyOfRange`? (Design validation.)                                                                                                                          |
 | `ParallelProcessingBenchmark`        | How does **throughput** compare across KPipe (PARALLEL + KEY_ORDERED), the Kafka Share Consumer (KIP-932), Confluent Parallel Consumer, Reactor Kafka, Atleon, and a hand-rolled `KafkaConsumer + virtual threads`? |
 | `ParallelProcessingLatencyBenchmark` | How do KPipe, Confluent PC, Reactor, Atleon, and raw `KafkaConsumer + VT` compare on **batch-amortized latency** (p50, p95, p99)?                                                                                   |
-| `PerRecordLatencyHarness`            | What is the true **per-record latency distribution** (p50/p95/p99/max) across KPipe PARALLEL, KPipe KEY_ORDERED, Confluent PC UNORDERED, and raw `KafkaConsumer + VT`? (Not JMH — see below.)                       |
+| `PerRecordLatencyHarness`            | How long does a **single record** take (p50 to p99.9) in KPipe SEQUENTIAL, PARALLEL and KEY_ORDERED, next to raw `KafkaConsumer + VT`? (Not JMH — see below.)                                                       |
 | `BatchSinkLatencyBenchmark`          | What does `Stream.toBatch(...)` save when the destination has nontrivial per-call cost?                                                                                                                             |
 
 The first two are KPipe-vs-straw-man. They show the design choices paid off but are not competitive claims. Use them in
@@ -225,43 +225,56 @@ run, and their summaries state the fork count.)
 
 ### Per-record latency harness (true tail latency)
 
-The JMH latency bench above divides whole-batch completion time by `@OperationsPerInvocation` — a batch-amortized
-figure, not a per-record distribution (see the methodological note in `results/2026-07-09/2026-07-09.md`). For honest
-per-record p50/p95/p99/max, use `PerRecordLatencyHarness` — a plain `main()` harness, not JMH, because JMH cannot ingest
-tens of thousands of externally-measured timestamp pairs into its `SampleTime` histogram:
+`PerRecordLatencyHarness` measures how long each single record takes, which the JMH latency benchmark above does not. It
+is a plain `main()` program, because JMH samples the duration of a method call and here one sample is a pair of
+timestamps per record. The Latency workflow makes a capture: 20 runs, each on a runner of its own, and a summary with
+error bars. It takes no inputs.
+
+```bash
+gh workflow run latency.yaml
+```
+
+One run on your own machine needs Docker and takes over half an hour with the defaults, which are shown here:
 
 ```bash
 ./gradlew :benchmarks:perRecordLatency \
-  -Platency.workMicros=100 \
-  -Platency.ratePerSecond=2000 \
-  -Platency.warmupRecords=5000 \
-  -Platency.measuredRecords=20000 \
-  -Platency.arms=kpipeParallel,kpipeKeyOrdered,confluentUnordered,rawVirtualThreads
+  -Platency.arms=kpipeSequential,kpipeParallel,kpipeKeyOrdered,rawVirtualThreads \
+  -Platency.loads=500:0:1000,500:1000:1000,500:10000:1000,500:10000:10 \
+  -Platency.warmupSeconds=60 \
+  -Platency.measuredSeconds=60 \
+  -Platency.seed=1
 ```
 
-All properties are optional (the values above are the defaults). Docker is required — the harness reuses the suite's
-Testcontainers broker. Results print as a table and land as JSON in
-`benchmarks/build/results/per-record-latency/results.json` (`-Platency.output=<path>` to override).
+A load is `records per second:microseconds of work:number of keys`. There is one more arm, `confluentUnordered`. The
+results go to `benchmarks/build/results/per-record-latency/results.json` (`-Platency.output=<path>` to change it), and
+`python3 benchmarks/graphs/summarize_latency.py <files>` puts 8 or more runs with different seeds together.
 
-How it works: the producer stamps each record's payload with its **intended** `System.nanoTime()` send slot (the
-schedule slot, not the actual send time — the coordinated-omission correction, so producer stalls surface as latency
-instead of being excused); the sink computes `now − stamp` after the simulated per-record work. Every sample is retained
-in a `long[]` and sorted once — exact percentiles, no histogram binning error.
+How it works:
+
+- **Each arm and load gets a JVM of its own**, in random order, against one broker. No arm starts with code that another
+  one has compiled.
+- **Records arrive at random moments and with random keys**, both taken from the seed, so every arm of a run gets the
+  same ones. Evenly spaced records hardly ever wait for each other, which hides what the modes differ in.
+- **Latency starts when a record should have been sent**, not when it was. When the producer falls behind, the delay
+  counts. Latency ends when the record's work is done.
+- **Every sample is kept**, so the percentiles are exact.
 
 Reading the numbers:
 
-- **Clock caveat — producer and consumer run in one JVM by design.** `System.nanoTime()` origins are per-process, so
-  `now − stamp` is only valid because both ends share a process. Do not split the harness across processes and keep this
-  scheme, and do not compare its absolute values against distributed-tracing latencies.
-- **The measured quantity is intended-produce → work-complete**: producer send (`linger.ms=0`), broker hop over Docker
-  loopback, consumer poll, framework dispatch, and the simulated work. Compare arms against each other; the absolute
-  values are not production SLA numbers.
-- **Arms run in declaration order against one shared broker**, so OS page cache and broker-JVM warmth accumulate — the
-  last arm sees a warmer system than the first. For order-sensitivity, shuffle `-Platency.arms` across runs.
-- **Keep the rate below every arm's saturation throughput** (defaults: 2,000 rec/s at 100 µs work — far below all
-  measured ceilings). Above saturation, percentiles measure backlog depth, not the framework. Sanity-check any raised
-  rate/work against the throughput suite first.
-- Warmup records (group join, first poll, JIT) are excluded from the distribution via a phase marker in the payload.
+- Each figure is the median of the runs, with an interval that contains the true median with at least 99% confidence.
+  One run counts as one observation, however many records it measured. The interval assumes no distribution. JMH's error
+  does, and one shared runner that stalls for 100 ms makes it larger than the figure itself.
+- An arm that has more than a second of records left to process cannot keep up with the load. It has no percentiles,
+  because they would describe how long the run was. The summary says how many records it processed per second instead.
+- The figures include the producer, the broker in Docker and the network between them, and so does `rawVirtualThreads`,
+  a consumer without a framework that starts a virtual thread per record. It commits no offsets.
+- What an arm adds to the raw consumer is not all overhead. In `SEQUENTIAL` a record waits for the ones before it, and
+  in `KEY_ORDERED` for the ones with the same key. That wait is what the order costs, and it grows with the load.
+- The producer and the consumer share a JVM, because `System.nanoTime()` values of two JVMs cannot be compared.
+- The work is a wait, like a call to a database. Work that uses the CPU behaves differently once the cores are busy.
+- The last column compares an arm with the raw consumer in the same run, so differences between machines cancel out.
+- The line below the tables says how the median changed from the first to the second half of a measurement. A large
+  change means that the warm-up was too short, or that an arm is slightly too slow for the load and falls behind.
 
 ## Which capture is the reference
 
@@ -338,8 +351,9 @@ A few things to keep in mind whenever you quote a number from this suite:
   runs replication factor 1 and `min.insync.replicas=1`. Real failure modes won't show up.
 - **Single payload size.** The seed payload is small JSON (~50 bytes). Reactor Kafka's parallel-rail strategy can behave
   differently under 10KB payloads.
-- **Macros vs micros.** This suite measures consumer-side throughput. End-to-end latency (produce → consume → process →
-  ack) needs a separate harness.
+- **Throughput and latency are separate questions.** The JMH suite measures how fast a backlog is worked off. How long a
+  record takes at a steady rate is what the [per-record latency harness](#per-record-latency-harness-true-tail-latency)
+  measures.
 - **Docker overhead is real.** The first iteration of every trial pays the container-startup cost. JMH's warmup phase
   absorbs most of that; if you're spot-checking with `-wi 0`, expect the first measurement iteration to look slow.
 - **Share-group setup is validated end-to-end (Docker, Kafka 4.3.0).** The share arm needs broker-side KIP-932 support

@@ -1,0 +1,58 @@
+name: Latency
+
+# How long single records take in each processing mode. Every run is a job on a free standard runner
+# of its own, so the error bars cover the differences between machines as well as between JVMs.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 ]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK
+        # Not GraalVM, whose compiler can hand a record the context of another one. See issue #469.
+        uses: actions/setup-java@v6
+        with:
+          distribution: "temurin"
+          java-version: "25"
+          cache: "gradle"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6.4.1
+
+      - name: Measure
+        run: ./gradlew --no-daemon :benchmarks:perRecordLatency -Platency.seed=${{ matrix.seed }}
+
+      - name: Upload results
+        uses: actions/upload-artifact@v7
+        with:
+          name: latency-${{ matrix.seed }}
+          path: benchmarks/build/results/per-record-latency/results.json
+          retention-days: 90
+
+  summary:
+    needs: run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: runs
+
+      - name: Summary
+        run: |
+          set -o pipefail
+          python3 benchmarks/graphs/summarize_latency.py runs/*/results.json | tee -a "$GITHUB_STEP_SUMMARY"

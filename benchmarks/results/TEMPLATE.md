@@ -69,6 +69,18 @@ Per-record time (ms), lower is better. Reported at `workMicros=100` (typical loc
 - (Does the throughput leader also have the best tail?)
 - (Where does the p99 gap widen?)
 
+## Record latency — PerRecordLatencyHarness
+
+How long a single record takes (ms), lower is better, from the 20 runs of the Latency workflow. Paste the tables that
+`benchmarks/graphs/summarize_latency.py` prints, keep the JSON of each run as `latency/<seed>.json` next to this file,
+and draw the graph with `benchmarks/graphs/render_latency_graph.py`.
+
+### Observations
+
+- (What does each mode add to the raw consumer?)
+- (Which mode did not keep up, and under which load?)
+- (Do the error bars of the modes overlap?)
+
 ## Allocation profile (GC profiler)
 
 `gc.alloc.rate.norm` (B / op, lower is better) at `workMicros=100`.

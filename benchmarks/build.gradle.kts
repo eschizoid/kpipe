@@ -121,12 +121,11 @@ tasks.withType<JavaCompile> {
   options.release.set(25)
 }
 
-// TRUE per-record latency harness (not JMH — see PerRecordLatencyHarness Javadoc for why JMH
-// SampleTime can't produce a per-record distribution here). Lives in the jmh source set so it
-// shares the benchmark classpath and the package-private Testcontainers infrastructure.
+// Not a JMH benchmark; the PerRecordLatencyHarness Javadoc says why. It is in the jmh source set for
+// the benchmark classpath and the package-private Testcontainers infrastructure.
 tasks.register<JavaExec>("perRecordLatency") {
   group = "benchmark"
-  description = "Runs the per-record latency harness (p50/p95/p99/max per runtime arm). Needs Docker."
+  description = "Measures the latency of single records in each processing mode. Needs Docker."
   classpath = sourceSets["jmh"].runtimeClasspath
   mainClass.set("io.github.eschizoid.kpipe.benchmarks.PerRecordLatencyHarness")
   systemProperty(
@@ -139,10 +138,10 @@ tasks.register<JavaExec>("perRecordLatency") {
   // Pass-through: -Platency.foo=bar becomes -Dlatency.foo=bar for the harness.
   listOf(
     "latency.arms",
-    "latency.workMicros",
-    "latency.ratePerSecond",
-    "latency.warmupRecords",
-    "latency.measuredRecords",
+    "latency.loads",
+    "latency.warmupSeconds",
+    "latency.measuredSeconds",
+    "latency.seed",
     "latency.output",
   ).forEach { name ->
     providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
