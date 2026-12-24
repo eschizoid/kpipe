@@ -13,10 +13,9 @@ phrased as a property a test can assert.
 - **Fray** (CMU PASTA controlled-concurrency checker) is wired and green on JDK 25 via a per-module `frayTest` source
   set, and is the CI concurrency gate. It explores thread schedules under its own scheduler and replays a failing one
   deterministically, rather than running racy code many times and hoping the bad interleaving appears.
-  `OffsetManagerFrayTest` and `RemoveIfEmptyFrayTest` cover the track/mark/revoke and remove-if-empty interleavings —
-  the layer the single-threaded property tests cannot reach. The gate is falsification-tested: splitting the atomic
-  remove-if-empty into a separate check and removal makes `RemoveIfEmptyFrayTest` fail on its first iteration, naming
-  the lost offset. This fills the role Lincheck would have, and unlike Lincheck it runs on JDK 25 (below).
+  `OffsetManagerFrayTest` covers the track/mark/revoke interleavings and `PartitionOffsetsFrayTest` the marks that
+  workers make without a lock — the layer the single-threaded property tests cannot reach. This fills the role Lincheck
+  would have, and unlike Lincheck it runs on JDK 25 (below).
 
   Fray controls scheduling but does not model hardware reordering, so visibility bugs are outside its reach. The
   jcstress suite it replaced did not cover that either in practice: its one memory-model test forbids only an outcome
@@ -57,12 +56,13 @@ phrased as a property a test can assert.
 
 ## Vocabulary
 
-- **track**: `trackOffset(record)` — adds `record.offset()` to the per-partition pending set (`PendingOffsetSet`, a
-  monitor-synchronized sorted primitive-`long` window that holds offsets without boxing them). Marks "this offset has
-  started processing."
-- **mark**: `markOffsetProcessed(record)` — removes `record.offset()` from the pending set and bumps the per-partition
-  `highestProcessedOffset`. Marks "this offset reached a terminal state." A mark counts only for an offset that is still
-  pending; marking any other offset changes nothing.
+- **track**: `trackOffset(record)` — adds `record.offset()` to the partition's pending offsets (`PartitionOffsets`).
+  Marks "this offset has started processing."
+- **mark**: `markOffsetProcessed(record)` — marks "this offset reached a terminal state." A mark counts only for an
+  offset that is still pending; marking any other offset changes nothing. Workers mark without a lock: a mark goes on a
+  stack, and whoever next reads the partition takes the stack, removes its offsets from the pending ones and raises the
+  highest processed offset. Until then the offset counts as pending, so the commit point can be too low for a moment but
+  never too high. The consumer thread also takes the stack once every 512 records it tracks, which bounds it.
 - **commit point**: the offset the manager would commit to Kafka right now for a partition. In Kafka's "next offset"
   model this is the offset of the next record expected, so a partition that has fully processed offset `N` commits
   `N + 1`. Tests observe it per partition through `getPartitionState(partition).nextOffsetToCommit()`, a package-private
