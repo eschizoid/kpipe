@@ -157,3 +157,5 @@ jobs:
         run: |
           ./gradlew --no-daemon --stacktrace :lib:kpipe-consumer:test \
             --tests '*MemoryOrderingTest' -PmemoryOrderingRounds=5000
+          # How many reorderings the control saw, to notice if it comes close to none.
+          grep -h "plain hand-over" lib/kpipe-consumer/build/test-results/test/*MemoryOrderingTest.xml

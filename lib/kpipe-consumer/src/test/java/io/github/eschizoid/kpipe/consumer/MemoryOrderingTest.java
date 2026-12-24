@@ -19,6 +19,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 
 /// What one thread wrote is visible to the thread it hands work to, on a CPU that reorders memory
@@ -36,13 +37,17 @@ class MemoryOrderingTest {
   private static final class Effect {
 
     int value;
-    private long padding1, padding2, padding3, padding4, padding5, padding6, padding7, padding8;
+    /// Wider than a cache line, which is 128 bytes on some arm64 CPUs.
+    private final long[] padding = new long[32];
   }
 
   /// Shows that this machine and this harness can catch a reordering: the same hand-over without
-  /// any synchronization has to go wrong. If it never does, the tests below prove nothing here.
+  /// any synchronization has to go wrong. If it never does, the tests below prove nothing here. It
+  /// runs only where the number of rounds is set, which is the arm64 CI job: with few rounds, or
+  /// next to other tests, it can miss the reordering on a machine that does reorder.
   @Test
   @EnabledOnOs(architectures = "aarch64")
+  @EnabledIfSystemProperty(named = "kpipe.memoryOrderingRounds", matches = "\\d+")
   void aPlainHandOverIsSeenOutOfOrder() throws Exception {
     final class State {
 
@@ -65,6 +70,7 @@ class MemoryOrderingTest {
       state -> state.stale
     );
 
+    System.out.println("plain hand-over: " + broken + " of " + (long) ROUNDS * STATES_PER_ROUND + " out of order");
     assertTrue(broken > 0, "no reordering seen, so the other tests of this class cannot fail here");
   }
 
