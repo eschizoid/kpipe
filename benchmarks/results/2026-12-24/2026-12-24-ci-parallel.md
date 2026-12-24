@@ -72,7 +72,7 @@ Atleon leads KPipe in four of the six pairs, by 17 to 18%. The error bands overl
 
 In the 2026-10-22 capture, Atleon led only in `KEY_ORDERED` with no work. The two captures cannot say how much of the
 change comes from KPipe, from the newer Atleon or from the runner. Confluent Parallel Consumer, whose version did not
-change, ran 2 to 23% faster in this capture.
+change, ran 2 to 23% faster in five of its six cells here, and the error bands overlap in the sixth.
 
 The benchmark also counts the time Atleon takes to create its `KafkaConsumer`, while KPipe and the raw loop create
 theirs before the clock starts. That works against Atleon.
@@ -102,7 +102,9 @@ or less.
 The Reactor cells at 0 and 100 µs do not measure Reactor. The arm sets `maxDeferredCommits` to 10,000, and Reactor Kafka
 counts every record acknowledged since the last commit toward that limit. It stops polling at the limit until its next
 commit, which comes every 5 seconds. Each invocation has 25,000 records, so the arm mostly waits, and it reports 2,710
-records per second with no work. At 1 ms it matches its 2026-10-22 figure. The JSON keeps all three cells.
+records per second with no work. The same limit applies at 1 ms, but there the arm matches its 2026-10-22 figure, which
+ran without the limit, so that cell stands. We did not check why the limit does not slow it. The JSON keeps all three
+cells.
 
 ## Raw output
 

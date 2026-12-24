@@ -159,7 +159,9 @@ python3 benchmarks/graphs/render_parallel_processing_graph.py benchmarks/results
   --host "<machine>" --capture "<date>"
 ```
 
-`--exclude reactor:0` shows a cell as n/a when its figure is not valid.
+`--exclude ARM:WORK_MICROS`, e.g. `--exclude reactor:0`, shows a cell as n/a when its figure is not valid. Repeat it for
+each such cell. The graph above uses
+`--host "GitHub-hosted runner, 4 vCPU" --capture "2026-12-24" --exclude reactor:0 --exclude reactor:100`.
 
 The latency graph comes from the 20 JSON files of a Latency workflow run:
 

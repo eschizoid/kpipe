@@ -14,6 +14,14 @@ import math
 import os
 from xml.sax.saxutils import escape
 
+
+def cell(text):
+    arm, separator, work = text.partition(":")
+    if not (arm and separator and work.isdigit()):
+        raise argparse.ArgumentTypeError(f"expected ARM:WORK_MICROS, got {text!r}")
+    return arm, int(work)
+
+
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument("results", help="JMH results JSON from a run that included -prof gc")
 ap.add_argument("-o", "--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -21,10 +29,10 @@ ap.add_argument("-o", "--out", default=os.path.join(os.path.dirname(os.path.absp
 ap.add_argument("--host", required=True, help='e.g. "Apple M3 Max"')
 ap.add_argument("--capture", required=True, help='capture date label, e.g. "2026-10-12"')
 ap.add_argument("--kafka", default="4.3.0", help="broker version used by Testcontainers")
-ap.add_argument("--exclude", action="append", default=[], metavar="ARM:WORK_MICROS",
+ap.add_argument("--exclude", type=cell, action="append", default=[], metavar="ARM:WORK_MICROS",
                 help='a cell whose figure is not valid, shown as n/a, e.g. "reactor:0"; repeatable')
 args = ap.parse_args()
-EXCLUDED = {(arm, int(work)) for arm, work in (cell.split(":") for cell in args.exclude)}
+EXCLUDED = set(args.exclude)
 SRC, OUT = args.results, args.out
 # The summary markdown sits next to the results JSON; the note names it relative to the repository root.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -65,7 +73,8 @@ for e in data:
 missing = [(a, w) for a in UNORDERED + PER_KEY for w in WORK if (a, w) not in res]
 assert not missing, f"missing results: {missing}"
 unknown = sorted(EXCLUDED - {(a, w) for a in UNORDERED + PER_KEY for w in WORK})
-assert not unknown, f"no such cells to exclude: {unknown}"
+if unknown:
+    ap.error(f"no such cells to exclude: {unknown}")
 
 
 def fmt(v):

@@ -220,8 +220,9 @@ testImplementation("io.github.eschizoid:kpipe-test")
 
 KPipe runs 4 to 7 times faster than Confluent Parallel Consumer. Atleon, the fastest alternative that keeps
 at-least-once, is level with KPipe `PARALLEL` when records carry no work and 18% faster at 100 µs and 1 ms. Its
-key-ordered mode is 12 to 18% faster than KPipe `KEY_ORDERED`. KPipe allocates less memory per record than Atleon at
-every load. Thousands of records per second, all runtimes on the same machine:
+key-ordered mode is 17 to 18% faster than KPipe `KEY_ORDERED` with no work and at 1 ms, and level at 100 µs. KPipe
+allocates less memory per record than Atleon at every load. Thousands of records per second, all runtimes on the same
+machine:
 
 | Runtime                                 | 0 µs work per record |   100 µs |     1 ms |
 | --------------------------------------- | -------------------: | -------: | -------: |
