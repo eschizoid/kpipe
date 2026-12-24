@@ -136,7 +136,14 @@ class MemoryOrderingTest {
         },
         ConsumerHealthController.HealthMetricsObserver.NOOP
       );
+      /// How long the record runs on once the consumer begins to pause. It differs from
+      /// state to state, so that some records finish just as the pause is held.
+      final int delay;
       boolean woken;
+
+      State(final int index) {
+        delay = index % 200;
+      }
     }
 
     final var logger = Logger.getLogger(ConsumerHealthController.class.getName());
@@ -144,9 +151,10 @@ class MemoryOrderingTest {
     logger.setLevel(Level.OFF);
     try {
       final var broken = race(
-        _ -> new State(),
+        State::new,
         state -> state.health.tickBackpressure(),
         state -> {
+          for (int i = 0; i < state.delay; i++) state.inFlight.getOpaque();
           state.inFlight.decrementAndGet();
           state.woken = state.health.backpressureDrained();
         },
