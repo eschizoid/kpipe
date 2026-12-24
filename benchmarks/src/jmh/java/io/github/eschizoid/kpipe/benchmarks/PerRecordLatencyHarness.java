@@ -88,6 +88,9 @@ public final class PerRecordLatencyHarness {
   /// and to close its consumer.
   private static final Duration GRACE = Duration.ofMinutes(2);
 
+  /// An arm that has records left and finishes none of them for this long has stopped.
+  private static final Duration ALIVE = Duration.ofSeconds(5);
+
   private PerRecordLatencyHarness() {}
 
   /// Without arguments it runs everything. With arguments it is one measurement.
@@ -195,7 +198,7 @@ public final class PerRecordLatencyHarness {
 
     /// Sends `count` records and waits until all are processed. When more than a second of records
     /// is left after the last one was sent, it does not wait. It then returns how many records the
-    /// arm processed per second while the second half was sent.
+    /// arm processed per second while the second half was sent, or throws when the arm has stopped.
     private OptionalDouble produce(
       final KafkaProducer<byte[], byte[]> producer,
       final String topic,
@@ -203,7 +206,7 @@ public final class PerRecordLatencyHarness {
       final byte phase,
       final Random random,
       final IntSupplier processed
-    ) {
+    ) throws InterruptedException {
       final var keys = IntStream.range(0, load.keys())
         .mapToObj(key -> Integer.toString(key).getBytes(StandardCharsets.UTF_8))
         .toArray(byte[][]::new);
@@ -229,9 +232,12 @@ public final class PerRecordLatencyHarness {
       producer.flush();
       final var processedInTime = processed.getAsInt();
       if (count - processedInTime > load.ratePerSecond()) {
-        final var inSecondHalf = processedInTime - processedAtHalf;
-        if (inSecondHalf == 0) throw new IllegalStateException("%s under %s stopped processing".formatted(arm, load));
-        return OptionalDouble.of((inSecondHalf * 1e9) / (System.nanoTime() - halfAt));
+        final var perSecond = ((processedInTime - processedAtHalf) * 1e9) / (System.nanoTime() - halfAt);
+        Thread.sleep(ALIVE);
+        if (processed.getAsInt() == processedInTime) {
+          throw new IllegalStateException("%s under %s stopped processing".formatted(arm, load));
+        }
+        return OptionalDouble.of(perSecond);
       }
       final var deadline = System.nanoTime() + GRACE.toNanos();
       while (processed.getAsInt() < count) {

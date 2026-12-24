@@ -6,7 +6,7 @@
 Each run counts as one observation, however many records it measured, because the records of one
 run share a JVM and a machine. The tables show the median of the runs and an interval that contains
 the true median with at least 99% confidence. The interval assumes that the runs are independent and
-nothing about how they are distributed, so it stands a few machines that stall. Standard library only.
+nothing about how they are distributed, so a few machines that stall do not move it. Standard library only.
 """
 import json
 import math
