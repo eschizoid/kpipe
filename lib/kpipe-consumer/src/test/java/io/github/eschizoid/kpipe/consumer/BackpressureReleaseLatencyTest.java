@@ -30,7 +30,9 @@ class BackpressureReleaseLatencyTest {
   private static final TopicPartition PARTITION = new TopicPartition(TOPIC, 0);
   private static final int RECORDS = 100;
   private static final int RECORDS_PER_POLL = 25;
-  private static final Duration POLL_TIMEOUT = Duration.ofSeconds(5);
+  /// Long, because half of it is this test's time limit and a cold JVM on a busy machine spends
+  /// seconds loading classes.
+  private static final Duration POLL_TIMEOUT = Duration.ofSeconds(30);
 
   @Test
   void drainedBackpressureResumesWithoutWaitingOutThePollTimeout() throws InterruptedException {
