@@ -162,10 +162,10 @@ final class KeyOrderedDispatcher implements Dispatcher {
     final var key = normalizeKey(record.key());
     pending.incrementAndGet();
 
-    // Hold `(processTask, onComplete)` together as a single small record rather than wrapping
+    // Hold the record and its two callbacks together as a single small record rather than wrapping
     // them in a closure that also captures `pending` and `key`. `drain()` runs each half
     // directly with its own try/finally, eliminating the per-record wrapper Runnable allocation.
-    final var queued = new QueuedTask(processTask, onComplete);
+    final var queued = new QueuedTask(record, processTask, onComplete);
 
     var retries = 0L;
     while (true) {
@@ -437,7 +437,11 @@ final class KeyOrderedDispatcher implements Dispatcher {
         // stuck workers; swallowing the flag here would defeat that signal for the rest of
         // the drain). Kafka's InterruptException restores it in its own constructor.
         if (t instanceof InterruptedException) Thread.currentThread().interrupt();
-        LOGGER.log(Level.ERROR, "Per-key worker task threw; continuing drain", t);
+        LOGGER.log(
+          Level.ERROR,
+          "Per-key worker task threw for " + RecordProcessor.position(task.record) + "; continuing drain",
+          t
+        );
       }
     }
   }
@@ -558,5 +562,5 @@ final class KeyOrderedDispatcher implements Dispatcher {
 
   /// Pairs the per-record `processTask` with its `onComplete` callback. Replaces the
   /// per-dispatch wrapper [Runnable] that previously captured both plus `pending` and `key`.
-  private record QueuedTask(Runnable processTask, Runnable onComplete) {}
+  private record QueuedTask(ConsumerRecord<byte[], byte[]> record, Runnable processTask, Runnable onComplete) {}
 }

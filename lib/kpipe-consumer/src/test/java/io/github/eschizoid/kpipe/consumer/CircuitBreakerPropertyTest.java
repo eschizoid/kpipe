@@ -23,6 +23,7 @@ import net.jqwik.api.Property;
 import net.jqwik.api.Provide;
 import net.jqwik.api.constraints.DoubleRange;
 import net.jqwik.api.constraints.IntRange;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 
 /// Property-based coverage for the circuit-breaker state machine hosted by
 /// [ConsumerHealthController]. Where `CircuitBreakerTransitionTest` pins specific transition
@@ -148,8 +149,8 @@ class CircuitBreakerPropertyTest {
 
   private static void apply(final ConsumerHealthController hc, final CapturingScheduler scheduler, final Event event) {
     switch (event) {
-      case SUCCESS -> hc.recordOutcome(true);
-      case FAILURE -> hc.recordOutcome(false);
+      case SUCCESS -> outcome(hc, true);
+      case FAILURE -> outcome(hc, false);
       // Firing an already-fired one-shot is a clean lost-CAS no-op, so no state guard is needed
       // beyond "a probe was armed at some point."
       case FIRE_PROBE -> {
@@ -320,5 +321,14 @@ class CircuitBreakerPropertyTest {
     public void execute(final Runnable command) {
       throw new UnsupportedOperationException();
     }
+  }
+
+  /// Takes one record through the breaker as the consumer does: admitted, given an outcome, and
+  /// finished.
+  private static void outcome(final ConsumerHealthController health, final boolean success) {
+    final var record = new ConsumerRecord<byte[], byte[]>("t", 0, 0L, null, null);
+    health.admit(record);
+    health.recordOutcome(record, success);
+    health.recordFinished(record);
   }
 }

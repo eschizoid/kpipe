@@ -310,6 +310,11 @@ public class KPipeConsumer implements AutoCloseable {
           public void onResume() {
             wakeConsumerThread();
           }
+
+          @Override
+          public void onProbeFinished() {
+            wakeConsumerThread();
+          }
         },
         new ConsumerHealthController.HealthMetricsObserver() {
           @Override
@@ -585,7 +590,7 @@ public class KPipeConsumer implements AutoCloseable {
           while (isRunning()) {
             processCommands();
             healthController.tickBackpressure();
-            flushBatchesHoldingBackpressure();
+            flushBatchesTheConsumerWaitsFor();
             if (!isRunning()) break;
             // Flush whatever arrived during the tick, such as a Close, before the poll.
             processCommands();
@@ -598,8 +603,10 @@ public class KPipeConsumer implements AutoCloseable {
             // threads can leave Kafka paused with no source holding a pause, or the
             // reverse. Pause state is per partition and does not survive a revoke/assign
             // cycle, so the full assignment is paused each time; `pausingOnAssign` covers
-            // partitions assigned inside the poll below.
-            if (isPaused()) {
+            // partitions assigned inside the poll below. An open circuit breaker, or one
+            // that waits for a probe, has nothing to fetch either and pauses them too.
+            final var awaitingProbe = healthController.awaitingProbe();
+            if (awaitingProbe || healthController.breakerOpen() || isPaused()) {
               // `Thread.interrupted()` clears the flag, so it stays on this path
               // alone: running it every iteration would consume an interrupt only
               // the paused path acts on. The `isRunning()` arm catches a close()
@@ -618,10 +625,9 @@ public class KPipeConsumer implements AutoCloseable {
             // cadence. A partition assigned during this poll is paused by
             // `pausingOnAssign` before it is fetched. Records that arrive while paused
             // anyway have already advanced the position, so dropping them would lose
-            // data; they are processed normally.
-            final var records = healthController.heldByBackpressure()
-              ? pollAfterBackpressureWait()
-              : pollRecords(pollTimeout);
+            // data; `processRecords` dispatches them, or moves the position back.
+            final var records =
+              awaitingProbe || healthController.heldByBackpressure() ? pollAfterWait() : pollRecords(pollTimeout);
             sampleLag();
             if (records != null && !records.isEmpty()) processRecords(records);
           }
@@ -770,7 +776,7 @@ public class KPipeConsumer implements AutoCloseable {
           }
         }
       } catch (final Exception e) {
-        LOGGER.log(Level.ERROR, "Error processing consumer command: {0}", command, e);
+        LOGGER.log(Level.ERROR, "Error processing consumer command: " + command, e);
       }
     }
   }
@@ -1155,16 +1161,57 @@ public class KPipeConsumer implements AutoCloseable {
   /// The dispatcher also owns the in-flight counter (for non-sequential modes) and feeds
   /// [#inFlight] via `dispatcher.drainableCount()`.
   ///
+  /// Stops at the first record the circuit breaker does not admit, and moves the Kafka position
+  /// back so that it and the rest are fetched again.
+  ///
   /// @param records the batch of records to process
   protected void processRecords(final ConsumerRecords<byte[], byte[]> records) {
-    for (final var record : records) {
+    final var remaining = records.iterator();
+    while (remaining.hasNext()) {
+      final var record = remaining.next();
       // SEQUENTIAL runs each record on this thread, so once close() has begun, finishing the rest
       // of the batch only delays shutdown past its join budget. A record never tracked is never
       // committed past: the frontier stops at the last one processed, and the rest are fetched
       // again on restart.
       if (processingMode == ProcessingMode.SEQUENTIAL && closingStarted()) return;
+      if (!healthController.admit(record)) {
+        fetchAgain(record, remaining);
+        return;
+      }
       if (offsetManager != null) trackOffset(record);
       dispatcher.dispatch(record, () -> processRecord(record), this::wakeIfBackpressureDrained);
+    }
+  }
+
+  /// Moves each partition's position back to its first record that was not dispatched. None of
+  /// these records is tracked, so no commit can pass them, and holding none of them in memory means
+  /// a rebalance has nothing to clean up. A partition that is no longer assigned is skipped: its
+  /// new owner starts from the committed offset.
+  ///
+  /// @param first the first record that was not dispatched
+  /// @param rest  the records after it, in poll order
+  private void fetchAgain(
+    final ConsumerRecord<byte[], byte[]> first,
+    final Iterator<ConsumerRecord<byte[], byte[]>> rest
+  ) {
+    final var firstByPartition = new HashMap<TopicPartition, ConsumerRecord<byte[], byte[]>>();
+    firstByPartition.put(new TopicPartition(first.topic(), first.partition()), first);
+    rest.forEachRemaining(record ->
+      firstByPartition.putIfAbsent(new TopicPartition(record.topic(), record.partition()), record)
+    );
+    try {
+      firstByPartition.forEach(this::seekTo);
+    } catch (final InterruptException e) {
+      stopOnInterrupt();
+    }
+  }
+
+  private void seekTo(final TopicPartition partition, final ConsumerRecord<byte[], byte[]> record) {
+    try {
+      kafkaConsumer.seek(partition, new OffsetAndMetadata(record.offset(), record.leaderEpoch(), ""));
+    } catch (final IllegalStateException e) {
+      // Carrying on with the partition still assigned would skip the records that were held back.
+      if (kafkaConsumer.assignment().contains(partition)) throw e;
     }
   }
 
@@ -1182,7 +1229,7 @@ public class KPipeConsumer implements AutoCloseable {
   /// flush, on whichever thread did the work. A batch route's records finish as soon as they are
   /// buffered, so for those the flush is what drains the load. Unparks the consumer thread once a
   /// backpressure hold has drained to the low watermark, or flushing the batches would drain it,
-  /// which ends the wait in [#pollAfterBackpressureWait] without idling out a poll timeout. Other
+  /// which ends the wait in [#pollAfterWait] without idling out a poll timeout. Other
   /// calls leave the thread parked, because waking it would only re-check a hold that cannot
   /// release yet. The unpark is a permit, so one that lands before the consumer thread
   /// parks still ends that park.
@@ -1193,15 +1240,16 @@ public class KPipeConsumer implements AutoCloseable {
     }
   }
 
-  /// Waits out an in-flight backpressure hold, then polls without blocking.
+  /// Waits out an in-flight backpressure hold, or a circuit-breaker probe, then polls without
+  /// blocking.
   ///
   /// A paused `poll(timeout)` cannot be cut short by a record completion: the client waits in its
   /// network selector, which `LockSupport.unpark` does not reach, so the consumer would sit idle
   /// for the whole poll timeout after the in-flight count had already drained. Parking instead
   /// lets [#wakeIfBackpressureDrained] end the wait the moment the hold can release or its batches
-  /// can be flushed. The park is
-  /// still bounded by `pollTimeout`, and the zero-timeout poll after it keeps the group membership
-  /// alive and runs any rebalance callbacks.
+  /// can be flushed, and lets a probe end it the moment it finishes. The park is still bounded by
+  /// `pollTimeout`, and the zero-timeout poll after it keeps the group membership alive and runs
+  /// any rebalance callbacks.
   ///
   /// A zero-timeout poll advances a classic-protocol join or sync by one step, where a blocking
   /// poll completes it within one call. A rebalance that starts during the hold therefore takes up
@@ -1209,11 +1257,15 @@ public class KPipeConsumer implements AutoCloseable {
   ///
   /// The check before parking pairs with the unpark in [#wakeIfBackpressureDrained]: the
   /// hold is already published when it runs, so a completion that lowers the count after this
-  /// read observes the hold and leaves a permit that ends the park at once.
+  /// read observes the hold and leaves a permit that ends the park at once. A probe that finishes
+  /// after the check always leaves a permit.
   ///
   /// @return the records fetched, or `null` when the poll was woken or failed
-  private ConsumerRecords<byte[], byte[]> pollAfterBackpressureWait() {
-    if (!backpressureNeedsThePollLoop()) LockSupport.parkNanos(pollTimeout.toNanos());
+  private ConsumerRecords<byte[], byte[]> pollAfterWait() {
+    final var waiting = healthController.heldByBackpressure()
+      ? !backpressureNeedsThePollLoop()
+      : healthController.awaitingProbe();
+    if (waiting) LockSupport.parkNanos(pollTimeout.toNanos());
     return pollRecords(Duration.ZERO);
   }
 
@@ -1238,11 +1290,14 @@ public class KPipeConsumer implements AutoCloseable {
   }
 
   /// Asks for a flush of every batch buffer when buffered records are what holds a backpressure
-  /// pause. A paused consumer fetches nothing, so those buffers may never reach their size
-  /// threshold, and without this the pause would last until `maxAge`. It bounds a batch at the high
-  /// watermark plus one poll's records, whatever its `maxSize`.
-  private void flushBatchesHoldingBackpressure() {
-    if (batchesHoldBackpressure()) batchWrappers.values().forEach(BatchPipelineWrapper::requestFlush);
+  /// pause, or when a circuit-breaker probe may be waiting in one. A paused consumer fetches
+  /// nothing, so those buffers may never reach their size threshold, and without this the pause
+  /// would last until `maxAge`. It bounds a batch at the high watermark plus one poll's records,
+  /// whatever its `maxSize`.
+  private void flushBatchesTheConsumerWaitsFor() {
+    if (batchesHoldBackpressure() || healthController.probing()) batchWrappers
+      .values()
+      .forEach(BatchPipelineWrapper::requestFlush);
   }
 
   /// Whether flushing the batch buffers now would end a backpressure pause: the records such a

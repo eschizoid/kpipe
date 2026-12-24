@@ -23,10 +23,12 @@ import org.junit.jupiter.api.Test;
 class FailedRecordLogTest {
 
   private final List<String> lines = new CopyOnWriteArrayList<>();
+  private final List<LogRecord> records = new CopyOnWriteArrayList<>();
   private final Logger logger = Logger.getLogger("io.github.eschizoid.kpipe.consumer");
   private final Handler handler = new Handler() {
     @Override
     public void publish(final LogRecord record) {
+      records.add(record);
       if (record.getMessage().contains("ail")) lines.add(record.getMessage());
     }
 
@@ -102,5 +104,40 @@ class FailedRecordLogTest {
     }
 
     assertTrue(lines.contains("Batch failure for orders-3@1234567"), () -> "lines: " + lines);
+  }
+
+  /// The stack trace is the only thing that says where a user's handler broke.
+  @Test
+  void anErrorHandlerThatThrowsIsLoggedWithItsStackTrace() {
+    final var props = new Properties();
+    props.put("bootstrap.servers", "localhost:9092");
+    props.put("group.id", "failures");
+    props.put("value.deserializer", "org.apache.kafka.common.serialization.ByteArrayDeserializer");
+    final var bug = new IllegalStateException("handler bug");
+    try (
+      final var consumer = KPipeConsumer.builder()
+        .withProperties(props)
+        .withTopic("orders")
+        .withPipeline(
+          TestPipelines.sideEffect(_ -> {
+            throw new IllegalStateException("boom");
+          })
+        )
+        .withErrorHandler(_ -> {
+          throw bug;
+        })
+        .build()
+    ) {
+      consumer.processRecord(new ConsumerRecord<>("orders", 3, 1_234_567L, "k".getBytes(UTF_8), "v".getBytes(UTF_8)));
+    }
+
+    assertEquals(
+      List.of("Error handler threw while handling the failure of orders-3@1234567"),
+      records
+        .stream()
+        .filter(record -> record.getThrown() == bug)
+        .map(LogRecord::getMessage)
+        .toList()
+    );
   }
 }

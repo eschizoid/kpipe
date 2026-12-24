@@ -65,6 +65,13 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
     /// record took before it was buffered. The callback owns `span` from here and closes it.
     void onBatchFailure(ConsumerRecord<byte[], byte[]> record, Exception cause, int retries, Tracer.SpanScope span);
 
+    /// Handle a record that a flush left without an outcome, because the flush was interrupted or
+    /// the JVM failed. Its offset stays unmarked, so it is redelivered. The callback owns `span`
+    /// from here and closes it.
+    default void leftUnmarked(final ConsumerRecord<byte[], byte[]> record, final Tracer.SpanScope span) {
+      span.close();
+    }
+
     /// Called after a flush's dispatch has lowered [#bufferedCount], on the thread that ran the
     /// flush. The owning consumer uses it to end an in-flight backpressure wait the flush drained.
     default void onBufferReleased() {}
@@ -266,7 +273,7 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
       // this topic, and records then flush only on the size threshold and on shutdown drain. That
       // is the intended trade: the JVM itself has failed, and continuing to schedule flushes on it
       // is worse than letting a low-volume topic miss its age deadline.
-      LOGGER.log(Level.ERROR, "Batch tick failed for topic {0}: {1}", topic, t.getMessage(), t);
+      LOGGER.log(Level.ERROR, "Batch tick failed for topic " + topic, t);
       throw t;
     }
   }
@@ -310,6 +317,7 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
       // here means one of those. The records have already left the buffer, so the gauge has to
       // come down even though no dispatch will run for them.
       bufferedCount.addAndGet(-size);
+      snapshot.forEach(this::leaveUnmarked);
       throw t;
     }
     dispatchesInFlight.incrementAndGet();
@@ -482,7 +490,7 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
           // An interrupted flush did not finish, so a record it did not report as succeeded may
           // never have reached the sink; it stays unmarked and is redelivered.
           if (interrupted) {
-            endSpan(entry);
+            leaveUnmarked(entry);
             continue;
           }
           final var perRecordCause = failedByIndex.get(i);
@@ -527,7 +535,7 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
   private Runnable leaveUnmarked(final List<Entry<T>> snapshot, final Throwable cause) {
     logInterrupted(snapshot, cause);
     return () -> {
-      snapshot.forEach(BatchPipelineWrapper::endSpan);
+      snapshot.forEach(this::leaveUnmarked);
       Thread.currentThread().interrupt();
     };
   }
@@ -614,9 +622,7 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
     Tracer.SpanScope span
   ) {}
 
-  /// Ends the span of a record no callback will see. The consumer's spans are guarded, so this
-  /// cannot throw.
-  private static void endSpan(final Entry<?> entry) {
-    entry.span().close();
+  private void leaveUnmarked(final Entry<T> entry) {
+    callbacks.leftUnmarked(entry.record(), entry.span());
   }
 }

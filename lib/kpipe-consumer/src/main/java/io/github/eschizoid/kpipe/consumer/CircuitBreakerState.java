@@ -10,7 +10,7 @@ public enum CircuitBreakerState {
   /// scheduled timer flips the state to [#HALF_OPEN].
   OPEN,
 
-  /// The breaker is probing. The consumer is resumed and the next record's outcome decides:
-  /// success returns to [#CLOSED] (window reset), failure returns to [#OPEN] (timer restarted).
+  /// The breaker is probing. One record is let through and its outcome decides: success returns to
+  /// [#CLOSED] (window reset), failure returns to [#OPEN] (timer restarted).
   HALF_OPEN,
 }

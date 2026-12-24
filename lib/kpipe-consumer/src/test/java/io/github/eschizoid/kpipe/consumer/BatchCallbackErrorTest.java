@@ -1,6 +1,8 @@
 package io.github.eschizoid.kpipe.consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.eschizoid.kpipe.sink.BatchPolicy;
 import io.github.eschizoid.kpipe.sink.BatchSink;
@@ -24,6 +26,7 @@ class BatchCallbackErrorTest {
 
     final AtomicInteger processed = new AtomicInteger();
     final AtomicInteger failed = new AtomicInteger();
+    final AtomicInteger unmarked = new AtomicInteger();
 
     @Override
     public void markProcessed(final ConsumerRecord<byte[], byte[]> record, final Tracer.SpanScope span) {
@@ -40,6 +43,11 @@ class BatchCallbackErrorTest {
     ) {
       failed.incrementAndGet();
       throw new AssertionError("callback bug");
+    }
+
+    @Override
+    public void leftUnmarked(final ConsumerRecord<byte[], byte[]> record, final Tracer.SpanScope span) {
+      unmarked.incrementAndGet();
     }
   }
 
@@ -64,6 +72,32 @@ class BatchCallbackErrorTest {
     );
 
     assertEquals(BATCH, callbacks.failed.get());
+  }
+
+  /// Neither flush gives its records an outcome, but each record still hears that it is over.
+  @Test
+  void aFlushTheJvmOrAnInterruptEndsReachesEveryRecord() {
+    final var jvmFailure = new ThrowingCallbacks();
+    assertThrows(OutOfMemoryError.class, () ->
+      flushOneBatch(
+        BatchSink.ofVoid(_ -> {
+          throw new OutOfMemoryError("test");
+        }),
+        jvmFailure
+      )
+    );
+    assertEquals(BATCH, jvmFailure.unmarked.get());
+
+    final var interrupt = new ThrowingCallbacks();
+    flushOneBatch(
+      BatchSink.ofVoid(_ -> {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException("interrupted");
+      }),
+      interrupt
+    );
+    assertTrue(Thread.interrupted());
+    assertEquals(BATCH, interrupt.unmarked.get());
   }
 
   private static void flushOneBatch(final BatchSink<byte[]> sink, final ThrowingCallbacks callbacks) {

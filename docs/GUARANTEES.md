@@ -148,12 +148,13 @@ with a `maxSize` above the high watermark therefore gets batches of at most the 
 raise the watermark to get larger ones.
 
 During a backpressure hold the consumer parks for up to the poll timeout and then polls with a zero timeout; a
-completion that drains in-flight work to the low watermark ends the park early. A manual pause and a circuit-breaker
-pause keep the blocking poll. With the classic group protocol, a zero-timeout poll advances a rebalance one step, where
-a blocking poll finishes it in one call, so a rebalance that starts during a backpressure hold takes one or two extra
-poll timeouts to complete: roughly 100 to 200 ms at the default 100 ms poll timeout, estimated from a probe at a 3 s
-timeout, where a joining member waited about 6.0 s instead of 2.8 s. The consumer group protocol
-(`group.protocol=consumer`) runs the rebalance on the broker and is unaffected.
+completion that drains in-flight work to the low watermark ends the park early. The consumer waits the same way for the
+record that tests a half-open circuit breaker. A manual pause and an open circuit breaker keep the blocking poll. With
+the classic group protocol, a zero-timeout poll advances a rebalance one step, where a blocking poll finishes it in one
+call, so a rebalance that starts during a backpressure hold takes one or two extra poll timeouts to complete: roughly
+100 to 200 ms at the default 100 ms poll timeout, estimated from a probe at a 3 s timeout, where a joining member waited
+about 6.0 s instead of 2.8 s. The consumer group protocol (`group.protocol=consumer`) runs the rebalance on the broker
+and is unaffected.
 
 ## What actually limits scale
 
