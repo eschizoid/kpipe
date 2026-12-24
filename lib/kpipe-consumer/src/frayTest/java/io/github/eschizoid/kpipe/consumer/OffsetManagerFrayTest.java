@@ -30,17 +30,8 @@ class OffsetManagerFrayTest {
   private static final String TOPIC = "fray-topic";
   private static final TopicPartition PARTITION = new TopicPartition(TOPIC, 0);
 
-  /// A diagnostic read races the removal that empties the pending window.
-  ///
-  /// Three answers are all correct, which is the point: the reader takes the structure monitor
-  /// but sees whatever the writer has committed so far. It can see 100 still pending; it can see
-  /// the window drained and compute the frontier as highest-processed + 1; or it can catch the
-  /// torn moment where the window already looks empty but the highest-processed write is not yet
-  /// visible, giving the `-1` "nothing known for this partition" sentinel.
-  ///
-  /// What must never happen is a throw. The guarded `firstOrNull` exists because the natural
-  /// `isEmpty()`-then-`first()` shape is a check-then-act that can throw `NoSuchElementException`
-  /// when the last element leaves between the two calls.
+  /// A read races the removal that empties the pending window. It sees 100 still pending, or the
+  /// window drained and the commit point behind it, and never a moment in between.
   @FrayTest(iterations = 500)
   void frontierReadNeverThrowsWhileTheWindowDrains() {
     final var manager = newManager();
@@ -54,13 +45,52 @@ class OffsetManagerFrayTest {
 
     final var seen = observed.get();
     assertTrue(
-      seen == 100L || seen == 101L || seen == -1L,
-      () ->
-        "frontier read observed " +
-        seen +
-        ", which is neither the pending offset, the post-drain commit point, nor the " +
-        "nothing-tracked sentinel"
+      seen == 100L || seen == 101L,
+      () -> "frontier read observed " + seen + ", which is neither the pending offset nor the commit point after it"
     );
+  }
+
+  /// A commit reads the frontier while records arrive and finish out of order. Offset 99 is done
+  /// and 100 never finishes, so no commit point may pass 100. Reading the pending window before
+  /// 100 is tracked and the highest finished offset after 101 is marked would give 102.
+  @FrayTest(iterations = 1_000)
+  void commitPointNeverPassesARecordTrackedDuringTheRead() {
+    final var manager = newManager();
+    manager.trackOffset(record(99L));
+    manager.markOffsetProcessed(record(99L));
+    final var observed = new AtomicLong(Long.MIN_VALUE);
+
+    FrayScenarios.runConcurrently(
+      () -> {
+        manager.trackOffset(record(100L));
+        manager.trackOffset(record(101L));
+        manager.markOffsetProcessed(record(101L));
+      },
+      () -> observed.set(manager.getPartitionState(PARTITION).nextOffsetToCommit())
+    );
+
+    assertEquals(100L, observed.get());
+  }
+
+  /// A commit reads the frontier while the partition is revoked with 100 unfinished and 101 done.
+  /// It sees 100, or nothing once the partition is gone. Seeing the pending window gone and the
+  /// highest finished offset still there would give 102.
+  @FrayTest(iterations = 1_000)
+  void commitPointNeverPassesAnUnfinishedRecordDuringARevoke() {
+    final var manager = newManager();
+    final var rebalanceListener = manager.createRebalanceListener();
+    manager.trackOffset(record(100L));
+    manager.trackOffset(record(101L));
+    manager.markOffsetProcessed(record(101L));
+    final var observed = new AtomicLong(Long.MIN_VALUE);
+
+    FrayScenarios.runConcurrently(
+      () -> rebalanceListener.onPartitionsRevoked(List.of(PARTITION)),
+      () -> observed.set(manager.getPartitionState(PARTITION).nextOffsetToCommit())
+    );
+
+    final var seen = observed.get();
+    assertTrue(seen == 100L || seen == -1L, () -> "the read observed " + seen);
   }
 
   /// Two workers retire offsets on both sides of a permanent gap. Offset 100 is tracked and never
@@ -89,9 +119,8 @@ class OffsetManagerFrayTest {
   /// Once the revoke has run, this member no longer owns the partition and must have nothing to
   /// commit for it, whichever side of the revoke the mark lands on. A mark before the revoke is
   /// cleared with the rest of the partition; a mark after it must not bring the partition back,
-  /// or the next commit would write 102 for a partition another member owns, past offset 100. This
-  /// also depends on the revoke dropping the pending window before the highest-processed mark: a
-  /// mark landing between the two in the other order would leave 102 behind.
+  /// or the next commit would write 102 for a partition another member owns, past offset 100. The
+  /// revoke therefore drops the pending window and the highest finished offset at once.
   @FrayTest(iterations = 500)
   void lateMarkAfterRevokeLeavesNothingToCommit() {
     final var manager = newManager();

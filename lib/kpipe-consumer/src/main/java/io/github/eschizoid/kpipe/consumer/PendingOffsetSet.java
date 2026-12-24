@@ -37,12 +37,10 @@ package io.github.eschizoid.kpipe.consumer;
 ///
 /// ### Concurrency
 ///
-/// Every method is `synchronized` on the instance monitor. Writers (`trackOffset` on the consumer
-/// thread, `markOffsetProcessed` on worker virtual threads) already serialize through the owning
-/// `ConcurrentHashMap` bucket lock; the monitor additionally makes the read paths (`firstOrNull`,
-/// `lastOrNull`, `size`, `isEmpty` — invoked by the commit scheduler and diagnostics without the
-/// bucket lock) safe against a mid-shift torn read. Contention is per-partition and the critical
-/// sections are tiny, so the monitor is uncontended in practice.
+/// Every method is `synchronized` on the instance monitor, so the set is safe on its own. Its
+/// owner, [OffsetLedger], also uses it only under the partition's `ConcurrentHashMap` bucket lock,
+/// because a set and its partition's highest-processed mark have to be read together. Contention
+/// is per-partition and the critical sections are tiny, so the monitor is uncontended in practice.
 ///
 /// Unlike `ConcurrentSkipListSet.first()`, `firstOrNull` cannot throw on a concurrently drained
 /// set — emptiness check and read happen under the same monitor — so the check-then-act trap the
