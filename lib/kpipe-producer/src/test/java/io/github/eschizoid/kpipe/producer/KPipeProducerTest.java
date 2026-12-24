@@ -490,6 +490,33 @@ class KPipeProducerTest {
     public void configure(final Map<String, ?> configs) {}
   }
 
+  public static final class ForBoth
+    implements ConsumerInterceptor<byte[], byte[]>, ProducerInterceptor<byte[], byte[]>
+  {
+
+    @Override
+    public ConsumerRecords<byte[], byte[]> onConsume(final ConsumerRecords<byte[], byte[]> records) {
+      return records;
+    }
+
+    @Override
+    public void onCommit(final Map<TopicPartition, OffsetAndMetadata> offsets) {}
+
+    @Override
+    public ProducerRecord<byte[], byte[]> onSend(final ProducerRecord<byte[], byte[]> record) {
+      return record;
+    }
+
+    @Override
+    public void onAcknowledgement(final RecordMetadata metadata, final Exception exception) {}
+
+    @Override
+    public void close() {}
+
+    @Override
+    public void configure(final Map<String, ?> configs) {}
+  }
+
   /// A dead-letter or `toKafka` producer is built from the consumer's properties. Both clients call
   /// the setting `interceptor.classes`, and neither can use the other's.
   @Test
@@ -504,7 +531,7 @@ class KPipeProducerTest {
 
   @Test
   void aProducerKeepsItsOwnInterceptorsHoweverTheyAreNamed() {
-    final var both = ConsumerOnly.class.getName() + " , " + ProducerOnly.class.getName();
+    final var both = ConsumerOnly.class.getName() + " , ," + ProducerOnly.class.getName();
     for (final Object value : List.of(both, List.of(ConsumerOnly.class, ProducerOnly.class.getName()))) {
       final var props = new Properties();
       props.put("interceptor.classes", value);
@@ -512,6 +539,31 @@ class KPipeProducerTest {
       final var kept = KPipeProducer.Builder.buildProducerProperties(props).get("interceptor.classes");
 
       assertEquals(List.of(ProducerOnly.class.getName()), kept);
+    }
+  }
+
+  @Test
+  void anInterceptorForBothClientsStays() {
+    final var props = new Properties();
+    props.put("interceptor.classes", ForBoth.class.getName());
+
+    final var kept = KPipeProducer.Builder.buildProducerProperties(props).get("interceptor.classes");
+
+    assertEquals(List.of(ForBoth.class.getName()), kept);
+  }
+
+  /// Threads that native code attaches to the JVM have no context class loader.
+  @Test
+  void interceptorsAreFoundWithoutAContextClassLoader() {
+    final var props = new Properties();
+    props.put("interceptor.classes", ConsumerOnly.class.getName());
+    final var thread = Thread.currentThread();
+    final var loader = thread.getContextClassLoader();
+    thread.setContextClassLoader(null);
+    try {
+      assertFalse(KPipeProducer.Builder.buildProducerProperties(props).containsKey("interceptor.classes"));
+    } finally {
+      thread.setContextClassLoader(loader);
     }
   }
 
