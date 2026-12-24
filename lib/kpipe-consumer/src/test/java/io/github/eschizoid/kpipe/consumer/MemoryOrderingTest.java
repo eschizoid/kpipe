@@ -32,6 +32,10 @@ class MemoryOrderingTest {
 
   private static final String TOPIC = "orders";
   private static final int ROUNDS = Integer.getInteger("kpipe.memoryOrderingRounds", 200);
+  /// The pause goes wrong far less often than a plain hand-over when its synchronization is
+  // missing,
+  /// so it takes more rounds to see it.
+  private static final int PAUSE_ROUNDS = 10 * ROUNDS;
   private static final int STATES_PER_ROUND = 1_000;
   /// Long enough for the other thread to wake up at the start of a round.
   private static final int SPINS = 10_000;
@@ -64,6 +68,7 @@ class MemoryOrderingTest {
     // Opaque accesses, unlike plain ones, are not reordered by the compiler here. What goes wrong
     // is the CPU's doing.
     final var broken = race(
+      ROUNDS,
       _ -> new State(),
       state -> {
         state.effect.value.setOpaque(1);
@@ -99,6 +104,7 @@ class MemoryOrderingTest {
     }
 
     final var broken = race(
+      ROUNDS,
       _ -> new State(),
       state -> {
         state.effect.value.setPlain(1);
@@ -151,6 +157,7 @@ class MemoryOrderingTest {
     logger.setLevel(Level.OFF);
     try {
       final var broken = race(
+        PAUSE_ROUNDS,
         State::new,
         state -> state.health.tickBackpressure(),
         state -> {
@@ -221,6 +228,7 @@ class MemoryOrderingTest {
   /// that end up `broken`. `first` waits at each state until the other thread is there. That wait
   /// uses opaque accesses, so it orders none of the accesses to the state itself.
   private static <S> long race(
+    final int rounds,
     final IntFunction<S> newState,
     final Consumer<S> first,
     final Consumer<S> second,
@@ -228,7 +236,7 @@ class MemoryOrderingTest {
   ) throws Exception {
     var count = 0L;
     final var start = new CyclicBarrier(2);
-    for (int round = 0; round < ROUNDS; round++) {
+    for (int round = 0; round < rounds; round++) {
       final var slots = IntStream.range(0, STATES_PER_ROUND)
         .mapToObj(i -> new Slot<>(newState.apply(i), new AtomicInteger()))
         .toList();
