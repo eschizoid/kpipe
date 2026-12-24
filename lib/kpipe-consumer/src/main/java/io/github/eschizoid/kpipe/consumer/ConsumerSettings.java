@@ -78,13 +78,15 @@ public final class ConsumerSettings {
 
   private static final Logger FAILURE_LOG = System.getLogger(KPipeConsumerBuilder.class.getName());
 
+  /// Without a dead-letter topic this line is all that is left of the record, so it names where to
+  /// read it from again.
   private static final KPipeConsumer.ErrorHandler LOG_FAILURE = e ->
-    FAILURE_LOG.log(
-      Level.WARNING,
-      "Failed at offset {0} after {1} retries: {2}",
-      e.record().offset(),
-      e.retryCount(),
-      e.exception().getMessage()
+    FAILURE_LOG.log(Level.WARNING, () ->
+      "Record failed for good: %s after %d retries: %s".formatted(
+        RecordProcessor.position(e.record()),
+        e.retryCount(),
+        e.exception().getMessage()
+      )
     );
 
   private static final ConsumerSettings DEFAULTS = new ConsumerSettings(new Values());

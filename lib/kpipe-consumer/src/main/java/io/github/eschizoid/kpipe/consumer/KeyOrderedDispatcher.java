@@ -179,12 +179,10 @@ final class KeyOrderedDispatcher implements Dispatcher {
           if (abandonWarningEmitted.compareAndSet(false, true)) {
             LOGGER.log(
               Level.WARNING,
-              "Abandoning dispatch during shutdown (cap saturated, close() signalled): {0}-{1}@{2}. " +
+              "Abandoning dispatch during shutdown (cap saturated, close() signalled): {0}. " +
                 "This and any further abandoned records in the batch stay uncommitted and will be " +
                 "redelivered on restart. Further abandons are not logged individually.",
-              record.topic(),
-              record.partition(),
-              record.offset()
+              RecordProcessor.position(record)
             );
           }
           return;
