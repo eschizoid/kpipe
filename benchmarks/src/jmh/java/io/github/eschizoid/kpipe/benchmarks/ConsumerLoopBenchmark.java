@@ -170,6 +170,7 @@ public class ConsumerLoopBenchmark {
         .mapToObj(p -> new TopicPartition(TOPIC, p))
         .collect(Collectors.toUnmodifiableSet());
       batches = new ArrayList<>();
+      // Keys are dealt out from partition 0, so no partition has more records than the first.
       for (var fetched = 0; fetched < byPartition.getFirst().size(); fetched += RECORDS_PER_FETCH) {
         for (final var all : byPartition) addBatches(all, fetched, Math.min(all.size(), fetched + RECORDS_PER_FETCH));
       }
