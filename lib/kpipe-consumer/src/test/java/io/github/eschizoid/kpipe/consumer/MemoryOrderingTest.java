@@ -32,9 +32,8 @@ class MemoryOrderingTest {
 
   private static final String TOPIC = "orders";
   private static final int ROUNDS = Integer.getInteger("kpipe.memoryOrderingRounds", 200);
-  /// The pause goes wrong far less often than a plain hand-over when its synchronization is
-  // missing,
-  /// so it takes more rounds to see it.
+  /// Without its synchronization the pause goes wrong far less often than a plain hand-over, so it
+  /// takes more rounds to see it.
   private static final int PAUSE_ROUNDS = 10 * ROUNDS;
   private static final int STATES_PER_ROUND = 1_000;
   /// Long enough for the other thread to wake up at the start of a round.
