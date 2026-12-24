@@ -422,7 +422,9 @@ final class ConsumerHealthController {
   /// resume callback; the probe's outcome drives the final transition. Only this timer leaves
   /// `OPEN`, so nothing else moves the state in between. The pause goes first because a probe that
   /// is still running from an earlier half-open phase can fail as soon as the state is `HALF_OPEN`,
-  /// and the pause it then takes must stay.
+  /// and the pause it then takes must stay. The observer hears of `HALF_OPEN` before the state says
+  /// so for the same reason: no probe can decide until then, so it never hears of the next `OPEN`
+  /// first.
   private void tryHalfOpen() {
     if (!breakerOpen()) return;
     // This timer has fired, so a later `trip` or `shutdown` has nothing to cancel.
@@ -430,9 +432,9 @@ final class ConsumerHealthController {
     final var resumed = releasePause(PauseSource.CIRCUIT_BREAKER);
     final var openedAt = cbOpenedAtNanos.get();
     final var openMs = openedAt == 0L ? 0L : TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - openedAt);
+    metricsObserver.onCircuitBreakerStateChange(CircuitBreakerState.HALF_OPEN);
     cbState.set(CircuitBreakerState.HALF_OPEN);
     LOGGER.log(Level.INFO, "Circuit breaker probing: open for {0} ms, letting one record through", openMs);
-    metricsObserver.onCircuitBreakerStateChange(CircuitBreakerState.HALF_OPEN);
     if (resumed) pauseHook.onResume();
   }
 

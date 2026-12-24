@@ -518,7 +518,9 @@ public final class KPipeConsumerBuilder {
   /// success returns to CLOSED, failure flips back to OPEN and restarts the timer. Only the probe
   /// is processed until then, in every processing mode, so a test of a system that is still down
   /// fails one record. Records that were fetched and not processed are fetched again. The breaker
-  /// covers all topics of the consumer, so a probe from a topic whose sink works closes it.
+  /// covers all topics of the consumer: a probe from a topic whose sink works closes it, and the
+  /// topic whose sink is down then fails records until the breaker opens again. Use a consumer per
+  /// topic when their sinks can fail separately.
   ///
   /// **Why CB and not just retries.** Retries handle transient failures per record. A circuit
   /// breaker handles *sustained* failures (DB down, downstream 503-storm) by stopping work

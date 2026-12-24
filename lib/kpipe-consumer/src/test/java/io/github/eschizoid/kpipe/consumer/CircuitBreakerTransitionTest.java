@@ -18,6 +18,9 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
 
@@ -362,33 +365,47 @@ class CircuitBreakerTransitionTest {
   }
 
   /// A probe that is still running from an earlier half-open phase can fail the moment the next
-  /// one begins, while the timer is not done with the transition. The pause it takes must stay.
+  /// one begins, while the timer is still logging it. The pause it takes must stay, and the
+  /// observer must hear of the two changes in their order, because it times the open state.
   @Test
-  void aProbeThatFailsDuringTheHalfOpenTransitionLeavesTheConsumerPaused() {
+  void aProbeCanFailWhileTheTimerIsStillLoggingTheTransition() {
     final var scheduler = new CapturingScheduler();
-    final var controller = new AtomicReference<ConsumerHealthController>();
-    final var slowProbe = record();
-    final var hook = new RecordingHook() {
-      @Override
-      public void onCircuitBreakerStateChange(final CircuitBreakerState state) {
-        super.onCircuitBreakerStateChange(state);
-        final var secondPhase = state == CircuitBreakerState.HALF_OPEN && trips.get() == 2;
-        if (secondPhase) controller.get().recordOutcome(slowProbe, false);
-      }
-    };
+    final var hook = new RecordingHook();
     final var breaker = new CircuitBreakerController(0.5, 4, Duration.ofNanos(1));
     final var hc = new ConsumerHealthController(null, breaker, scheduler, hook, hook);
-    controller.set(hc);
     tripToOpen(hc);
     scheduler.fireLatest();
+    final var slowProbe = record();
     assertTrue(hc.admit(slowProbe));
     outcome(hc, false);
     assertEquals(2, hook.trips.get());
 
-    scheduler.fireLatest();
+    final var logger = Logger.getLogger(ConsumerHealthController.class.getName());
+    final var failsTheProbe = new Handler() {
+      @Override
+      public void publish(final LogRecord record) {
+        if (record.getMessage().startsWith("Circuit breaker probing")) hc.recordOutcome(slowProbe, false);
+      }
+
+      @Override
+      public void flush() {}
+
+      @Override
+      public void close() {}
+    };
+    logger.addHandler(failsTheProbe);
+    try {
+      scheduler.fireLatest();
+    } finally {
+      logger.removeHandler(failsTheProbe);
+    }
 
     assertSame(CircuitBreakerState.OPEN, hc.circuitBreakerState());
     assertTrue(hc.isHeldBy(PauseSource.CIRCUIT_BREAKER));
+    assertEquals(
+      List.of(CircuitBreakerState.HALF_OPEN, CircuitBreakerState.OPEN),
+      hook.stateChanges.subList(hook.stateChanges.size() - 2, hook.stateChanges.size())
+    );
   }
 
   @Test

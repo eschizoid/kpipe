@@ -121,12 +121,13 @@ in a system that your sink calls. The records that KPipe was already processing 
    failure rate.
 2. Decide whether KPipe may keep testing the system during the repair. After each `openDuration`, KPipe processes one
    record as a test, in every processing mode. If the record fails, it goes to the dead-letter topic, or is skipped if
-   you have none, and KPipe waits for another `openDuration`. With 30 seconds, about 120 records fail in an hour. If you
-   can't accept that, stop the tests.
+   you have none, and KPipe waits for another `openDuration`. With 30 seconds, about 120 records fail in an hour. Many
+   more fail if the consumer reads several topics and only one topic's sink is down, because a test record from another
+   topic closes the breaker. If you can't accept these failures, stop the tests in one of these ways.
    - Set the number of replicas of your deployment to zero. Do not only stop the consumer, because Kubernetes then
      restarts the container and the tests continue.
-   - If your code builds a `KPipeConsumer` itself, you can call `pause()` instead. While it is paused, the consumer
-     reports that it is healthy, although it does not consume.
+   - If your code builds a `KPipeConsumer` itself, you can call `pause()` instead. After the next `openDuration`, the
+     paused consumer reports that it is healthy, although it does not consume.
 3. After the repair, set the number of replicas back, or call `resume()` if you paused. If you did neither, wait for
    `openDuration`. The breaker closes when a test record succeeds, and KPipe then processes the records it held back.
 4. Replay the records in the dead-letter topic, as described in [Records fail](#records-fail).
