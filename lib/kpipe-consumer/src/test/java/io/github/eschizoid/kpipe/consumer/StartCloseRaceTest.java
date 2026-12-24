@@ -15,13 +15,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
 
-/// Whatever `start()` creates, `close()` ends: when the two run at the same time, and when
-// `start()`
-/// fails halfway.
+/// Whatever `start()` creates, `close()` ends, also when the two overlap or a start fails.
 class StartCloseRaceTest {
 
   private static final String TOPIC = "orders";
@@ -103,9 +102,51 @@ class StartCloseRaceTest {
     consumer.close();
   }
 
+  /// Code that `start()` runs can end the process, and the shutdown hook then closes the consumer
+  /// while the start cannot go on. The close gives up after its time limit, and the start still
+  /// takes everything down if it does go on.
+  @Test
+  void aCloseDoesNotWaitForeverForAStartThatHangs() throws Exception {
+    final var starting = new CountDownLatch(1);
+    final var proceed = new CountDownLatch(1);
+    final var offsets = new RecordingOffsetManager(() -> {
+      starting.countDown();
+      await(proceed);
+    });
+    final var kafka = new RewindableMockConsumer(List.of(record()), 1);
+    final var consumer = builder(kafka)
+      .withOffsetManager(offsets)
+      .withWaitForMessagesTimeout(Duration.ofMillis(50))
+      .withThreadTerminationTimeout(Duration.ofMillis(50))
+      .build();
+    final var start = run(consumer::start);
+    assertTrue(starting.await(WAIT.toSeconds(), TimeUnit.SECONDS));
+
+    run(consumer::close).get(WAIT.toSeconds(), TimeUnit.SECONDS);
+    assertFalse(kafka.closed(), "the start still uses it");
+    proceed.countDown();
+    start.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+
+    assertTrue(kafka.closed());
+    assertEquals(List.of("start", "close"), offsets.calls);
+  }
+
+  @Test
+  void aCloseFromTheCodeThatStartRunsClosesTheConsumer() {
+    final var consumer = new AtomicReference<KPipeConsumer>();
+    final var offsets = new RecordingOffsetManager(() -> consumer.get().close());
+    final var kafka = new RewindableMockConsumer(List.of(record()), 1);
+    consumer.set(builder(kafka).withOffsetManager(offsets).build());
+
+    consumer.get().start();
+
+    assertTrue(kafka.closed());
+    assertEquals(List.of("start", "close"), offsets.calls);
+    assertTrue(consumer.get().awaitShutdown(Duration.ofMillis(1)));
+  }
+
   /// The built-in offset manager commits on a thread of its own. However the two calls overlap,
-  // that
-  /// thread and the Kafka client are gone afterwards.
+  /// that thread and the Kafka client are gone afterwards.
   @Test
   void noThreadOutlivesAStartAndACloseAtTheSameTime() throws Exception {
     final var before = commitThreads();
