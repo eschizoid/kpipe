@@ -227,7 +227,7 @@ run, and their summaries state the fork count.)
 
 `PerRecordLatencyHarness` measures how long each single record takes, which the JMH latency benchmark above does not. It
 is a plain `main()` program, because JMH samples the duration of a method call and here one sample is a pair of
-timestamps per record. The Latency workflow makes a capture: ten runs, each on a runner of its own, and a summary with
+timestamps per record. The Latency workflow makes a capture: 20 runs, each on a runner of its own, and a summary with
 error bars. It takes no inputs.
 
 ```bash
@@ -247,7 +247,7 @@ One run on your own machine needs Docker and takes about 35 minutes with the def
 
 A load is `records per second:microseconds of work:number of keys`. There is one more arm, `confluentUnordered`. The
 results go to `benchmarks/build/results/per-record-latency/results.json` (`-Platency.output=<path>` to change it), and
-`python3 benchmarks/graphs/summarize_latency.py <files>` puts 3 to 20 runs with different seeds together.
+`python3 benchmarks/graphs/summarize_latency.py <files>` puts 8 or more runs with different seeds together.
 
 How it works:
 
@@ -261,16 +261,18 @@ How it works:
 
 Reading the numbers:
 
-- The error is the 99.9% confidence interval of the mean over the runs. One run counts as one observation, however many
-  records it measured.
+- Each figure is the median of the runs, with an interval that contains the true median with at least 99% confidence.
+  One run counts as one observation, however many records it measured. The interval assumes no distribution. JMH's error
+  does, and one shared runner that stalls for 100 ms makes it larger than the figure itself.
 - An arm that has more than a second of records left to process cannot keep up with the load. It has no percentiles,
   because they would describe how long the run was.
 - The figures include the producer, the broker in Docker and the network between them. `rawVirtualThreads` has the same
   costs without a framework, so compare the other arms with it. It commits no offsets.
 - The producer and the consumer share a JVM, because `System.nanoTime()` values of two JVMs cannot be compared.
 - The work is a wait, like a call to a database. Work that uses the CPU behaves differently once the cores are busy.
-- The last column shows how the median changed from the first to the second half of a measurement. A large change means
-  that the warm-up was too short.
+- The last column compares an arm with the raw consumer in the same run, so differences between machines cancel out.
+- The line below the tables says how the median changed from the first to the second half of a measurement. A large
+  change means that the warm-up was too short.
 
 ## Which capture is the reference
 

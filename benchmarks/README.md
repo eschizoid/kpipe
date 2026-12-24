@@ -118,7 +118,7 @@ Common overrides: `-Pjmh.iterations`, `-Pjmh.warmupIterations`, `-Pjmh.fork`, `-
 this to skip the multi-ms regime that blows past the job cap). The full matrix of recommended publishing / CI / smoke
 runs is in [`METHODOLOGY.md`](METHODOLOGY.md#jmh-configuration).
 
-The latency of single records has its own task, which needs Docker, and its own workflow, which makes ten runs and adds
+The latency of single records has its own task, which needs Docker, and its own workflow, which makes 20 runs and adds
 error bars:
 
 ```bash
@@ -160,7 +160,7 @@ python3 benchmarks/graphs/render_parallel_processing_graph.py benchmarks/results
   --host "<machine>" --capture "<date>"
 ```
 
-The latency graph comes from the ten JSON files of a Latency workflow run:
+The latency graph comes from the 20 JSON files of a Latency workflow run:
 
 ```bash
 python3 benchmarks/graphs/render_latency_graph.py benchmarks/results/<date>/latency/*.json \

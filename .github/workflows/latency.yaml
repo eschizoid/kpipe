@@ -1,8 +1,8 @@
 name: Latency
 
 # How long single records take in each processing mode. Every run is a job on a machine of its own,
-# so the error bars cover the differences between machines as well as between JVMs. The ten jobs
-# take about 40 minutes on free standard runners.
+# so the error bars cover the differences between machines as well as between JVMs. The
+# 20 jobs take about 35 minutes each on free standard runners.
 
 on:
   workflow_dispatch:
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        seed: [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 ]
+        seed: [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 ]
 
     steps:
       - uses: actions/checkout@v7

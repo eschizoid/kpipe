@@ -51,7 +51,7 @@ import org.apache.kafka.common.serialization.ByteArraySerializer;
 /// **One run** measures every arm under every load. All share one broker. Each measurement has a
 /// JVM of its own, so none starts with code another one has compiled, and the order is random. A
 /// run gives one value per percentile, so error bars need several runs, best on several machines:
-/// the Latency workflow does ten and `benchmarks/graphs/summarize_latency.py` puts them together.
+/// the Latency workflow does 20 and `benchmarks/graphs/summarize_latency.py` puts them together.
 ///
 /// **One measurement** creates a topic, starts the consumer and sends records at the load's rate,
 /// first to warm up and then to measure.

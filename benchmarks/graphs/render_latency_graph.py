@@ -54,7 +54,7 @@ def panel(x0, y0, key, arms):
     for i, arm in enumerate(late):
         text(x0 + 16, y0 + 44 + 14 * i, f"{ARMS[arm][0]} did not keep up in {behind(arms[arm])} of {len(runs)} runs", "warn")
     data = {(arm, figure): estimate([r[figure] for r in arms[arm]]) for arm in shown for figure in FIGURES}
-    highest = max(mean + error for mean, error in data.values())
+    highest = max(high for _, _, high in data.values())
     step = 10 ** math.floor(math.log10(highest / 4))
     step = next(m * step for m in (1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10) if m * step * 4 >= highest)
     px0, px1, py0, py1 = x0 + 48, x0 + PANEL_W - 14, y0 + 76, y0 + PANEL_H - 34
@@ -70,14 +70,13 @@ def panel(x0, y0, key, arms):
     for f, (figure, name) in enumerate(FIGURES.items()):
         gx = px0 + f * group + (group - slot * len(shown)) / 2
         for a, arm in enumerate(shown):
-            mean, error = data[(arm, figure)]
+            median, low, high = data[(arm, figure)]
             x, cx = gx + a * slot, gx + a * slot + slot / 2
-            S(f'<rect x="{x + 1.5:.1f}" y="{y(mean):.1f}" width="{slot - 3:.1f}" height="{py1 - y(mean):.1f}" '
-              f'fill="{ARMS[arm][1]}" rx="3"><title>{ARMS[arm][0]} {name}: {mean:.2f} ± {error:.2f} ms</title></rect>')
-            high, low = y(mean + error), y(max(mean - error, 0))
-            S(f'<line x1="{cx:.1f}" y1="{low:.1f}" x2="{cx:.1f}" y2="{high:.1f}" class="whisker"/>')
-            S(f'<line x1="{cx - 4:.1f}" y1="{high:.1f}" x2="{cx + 4:.1f}" y2="{high:.1f}" class="whisker"/>')
-            text(cx, high - 5, fmt(mean), "value", "middle")
+            S(f'<rect x="{x + 1.5:.1f}" y="{y(median):.1f}" width="{slot - 3:.1f}" height="{py1 - y(median):.1f}" '
+              f'fill="{ARMS[arm][1]}" rx="3"><title>{ARMS[arm][0]} {name}: {median:.2f} ms, {low:.2f} to {high:.2f}</title></rect>')
+            S(f'<line x1="{cx:.1f}" y1="{y(low):.1f}" x2="{cx:.1f}" y2="{y(high):.1f}" class="whisker"/>')
+            S(f'<line x1="{cx - 4:.1f}" y1="{y(high):.1f}" x2="{cx + 4:.1f}" y2="{y(high):.1f}" class="whisker"/>')
+            text(cx, y(high) - 5, fmt(median), "value", "middle")
         text(px0 + (f + 0.5) * group, py1 + 20, name, "label", "middle")
 
 
@@ -106,7 +105,7 @@ for label, color in ARMS.values():
     x += 38 + 7.4 * len(label)
 for i, (key, arms) in enumerate(cells.items()):
     panel(30 + (i % 2) * (PANEL_W + GAP), TOP + (i // 2) * (PANEL_H + GAP), key, arms)
-text(30, H - 38, "Whiskers are the 99.9% confidence interval of the mean over the runs. Each panel has its own scale.", "note")
+text(30, H - 38, "Bars are the median of the runs, whiskers its 99% confidence interval. Each panel has its own scale.", "note")
 text(30, H - 18, "The figures include the producer and the Kafka broker, which the raw consumer pays for as well. "
                  "The work is a wait, like a call to a database.", "note")
 S("</svg>")
