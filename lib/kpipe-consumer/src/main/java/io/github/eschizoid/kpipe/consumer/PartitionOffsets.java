@@ -99,9 +99,8 @@ final class PartitionOffsets {
   void markProcessed(final long offset) {
     if (offset > highestTracked) return;
     final var mark = new Finished(offset);
-    do {
-      mark.next = finished.get();
-    } while (!finished.compareAndSet(mark.next, mark));
+    mark.next = finished.get();
+    finished.set(mark);
   }
 
   synchronized Reading read() {
