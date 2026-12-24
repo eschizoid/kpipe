@@ -29,23 +29,18 @@ import org.openjdk.jmh.annotations.Warmup;
 ///
 /// ### What it measures
 ///
-/// Per-record cost of the two `OffsetManager` calls that fire on every Kafka record. Pre-cache
-/// each call allocated a fresh `TopicPartition(topic, partition)` to use as a `ConcurrentHashMap`
-/// key — at ~100k rec/s that's ~200k disposable `TopicPartition` instances/sec from this manager
-/// alone. The cache (a `ConcurrentHashMap<String, ConcurrentHashMap<Integer, TopicPartition>>`
-/// keyed by topic then partition) collapses those allocations to one instance per partition for
-/// the lifetime of the assignment.
+/// Per-record cost of the two `OffsetManager` calls that fire on every Kafka record, on one thread
+/// and with every record finished before the next is tracked. Contention between workers is not in
+/// it; `ConsumerLoopBenchmark` measures that.
 ///
 /// The bench drives the public `KafkaOffsetManager` API directly with synthetic `ConsumerRecord`
-/// instances (no Kafka, no MockConsumer poll loop, no SerDe). The cache is pre-warmed in
-/// `@Setup` so the steady-state fast path is the only thing measured — first-call allocations
-/// are excluded from the measurement window.
+/// instances (no Kafka, no MockConsumer poll loop, no SerDe). `@Setup` tracks one record per
+/// partition, so the state each partition keeps is created before the measurement.
 ///
 /// ### Parameters
 ///
-/// - `partitions ∈ {8}` — a small assignment that pre-warms the cache. Matches the audit's
-///   "partition set is warm in steady state" assumption. Wider sweeps (1, 8, 64) aren't
-///   informative here because the cache lookup is O(1) per record regardless of partition count.
+/// - `partitions ∈ {8}` — a small assignment. Finding a record's partition takes the same time for
+///   any number of them.
 ///
 /// ### Companion profilers
 ///
@@ -57,12 +52,8 @@ import org.openjdk.jmh.annotations.Warmup;
 ///   -Pjmh.profilers='gc'
 /// ```
 ///
-/// The `gc.alloc.rate.norm` column (bytes allocated per op) is the primary signal — the cache
-/// should remove one `TopicPartition` instance worth of allocation per record. Read the actual
-/// per-op byte delta from the profiler rather than estimating the header size, which varies by
-/// JVM version and compressed-oops mode. Throughput improvement is secondary; the JIT may already
-/// optimize the constructor away in the baseline, in which case the alloc-rate delta is the only
-/// signal.
+/// The `gc.alloc.rate.norm` column (bytes allocated per op) is the primary signal: a record costs
+/// one small object, the mark.
 @State(Scope.Benchmark)
 @BenchmarkMode(Mode.Throughput)
 @OutputTimeUnit(TimeUnit.SECONDS)
@@ -104,14 +95,13 @@ public class OffsetManagerBoxingBenchmark {
     offsetManager.start();
 
     // Pre-build the synthetic record set so the bench loop does no allocation outside the
-    // manager — only the cache-hit path is on the timed path.
+    // manager — only the calls themselves are on the timed path.
     records = (ConsumerRecord<byte[], byte[]>[]) new ConsumerRecord<?, ?>[RECORDS_PER_INVOCATION];
     for (var i = 0; i < RECORDS_PER_INVOCATION; i++) {
       records[i] = new ConsumerRecord<>(TOPIC, i % partitions, i, ("k-" + i).getBytes(UTF_8), PAYLOAD);
     }
 
-    // Warm the cache: one track per partition populates `topicPartitionCache` so the
-    // measurement loop only exercises the fast path.
+    // Creates the state of each partition.
     for (var p = 0; p < partitions; p++) {
       offsetManager.trackOffset(new ConsumerRecord<>(TOPIC, p, -1L, "warmup".getBytes(UTF_8), PAYLOAD));
       offsetManager.markOffsetProcessed(new ConsumerRecord<>(TOPIC, p, -1L, "warmup".getBytes(UTF_8), PAYLOAD));

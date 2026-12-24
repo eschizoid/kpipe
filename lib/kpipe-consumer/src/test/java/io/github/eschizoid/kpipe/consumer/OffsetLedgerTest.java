@@ -2,8 +2,6 @@ package io.github.eschizoid.kpipe.consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -86,6 +84,19 @@ class OffsetLedgerTest {
   }
 
   @Test
+  void aRemovedPartitionStartsOverWhenItIsTrackedAgain() {
+    final var ledger = new OffsetLedger();
+    ledger.track("topic", 0, 100L);
+    ledger.markProcessed("topic", 0, 100L);
+    ledger.removePartitions(List.of(P0));
+
+    ledger.track("topic", 0, 50L);
+    assertEquals(OptionalLong.of(50L), ledger.frontier(P0));
+    ledger.markProcessed("topic", 0, 50L);
+    assertEquals(OptionalLong.of(51L), ledger.frontier(P0));
+  }
+
+  @Test
   void committableOffsetsSpansEveryTrackedPartition() {
     final var ledger = new OffsetLedger();
     ledger.track("topic", 0, 100L); // still pending -> frontier 100
@@ -135,44 +146,5 @@ class OffsetLedgerTest {
     assertEquals(-1L, snapshot.highestProcessedOffset());
     assertEquals(0, snapshot.pendingCount());
     assertFalse(snapshot.lowestPendingOffset().isPresent());
-  }
-
-  // The interned TopicPartition cache exists to keep the track/mark hot path off the per-record
-  // `new TopicPartition(...)` allocation. Observed by identity through the package-private
-  // `cachedTopicPartition` accessor — no reflection.
-
-  @Test
-  void cachedTopicPartitionInternsTheSameInstance() {
-    final var ledger = new OffsetLedger();
-    final var first = ledger.cachedTopicPartition("topic", 0);
-    assertSame(
-      first,
-      ledger.cachedTopicPartition("topic", 0),
-      "the same (topic, partition) reuses the cached instance"
-    );
-  }
-
-  @Test
-  void removePartitionsEvictsTheCachedInstance() {
-    final var ledger = new OffsetLedger();
-    final var original = ledger.cachedTopicPartition("topic", 0);
-
-    ledger.removePartitions(List.of(P0));
-
-    final var reAllocated = ledger.cachedTopicPartition("topic", 0);
-    assertNotSame(original, reAllocated, "after eviction a fresh instance is allocated, not the evicted one");
-    assertEquals(original, reAllocated, "value-equality still holds (same topic + partition number)");
-  }
-
-  @Test
-  void evictingOnePartitionPreservesSiblingsUnderTheSameTopic() {
-    final var ledger = new OffsetLedger();
-    final var p0 = ledger.cachedTopicPartition("topic", 0);
-    final var p1 = ledger.cachedTopicPartition("topic", 1);
-
-    ledger.removePartitions(List.of(P0));
-
-    assertSame(p1, ledger.cachedTopicPartition("topic", 1), "sibling partition 1 stays cached as the same instance");
-    assertNotSame(p0, ledger.cachedTopicPartition("topic", 0), "partition 0 was evicted, so it re-allocates");
   }
 }
