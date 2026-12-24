@@ -148,7 +148,7 @@ check("header", re.findall(r"`(x-dlq-[a-z-]+)`", runbook), lambda n: f'"{n}"' in
 check("setting", re.findall(r"`(with[A-Z]\w+)", runbook), lambda n: f" {n}(" in code)
 
 health = read(consumer.format("main") + "HealthSnapshot.java")
-fields = re.findall(r"health\(\)\.(\w+)\(", runbook) + re.findall(r"`(\w+)` (?:is (?:true|false)|has) ", runbook)
+fields = re.findall(r"health\(\)\.(\w+)\(", runbook) + re.findall(r"`(\w+)` (?:is (?:true|false|`)|has )", runbook)
 check("health field", fields, lambda n: re.search(rf"\b{n}\b(?=[,(\n]| \w)", re.sub(r"(?m)^\s*//.*$", "", health)))
 sources = re.findall(r"^\s+([A-Z_]+)[,;]", read(consumer.format("main") + "PauseSource.java"), re.M)
 check("pause source", re.findall(r"`pauseSources` has `(\w+)`", runbook), lambda n: n.upper() in sources)
@@ -165,12 +165,15 @@ in_process = number(consumer.format("test") + "RetainedHeapTest.java", "BYTES_PE
 expected = {
     "high watermark": f"{watermark:,} by default",
     "records held": f"up to {held:,} records",
-    "records one test can fail": f"which is {held:,} with the defaults",
     "memory without values": f"up to {round(held * in_process / 1e6)} MB",
     "memory with 20 KB values": f"about {round(held * (in_process + 2 * 20_000) / 1e7) * 10} MB",
 }
 flat = " ".join(runbook.split())
 problems.extend(f"{what}: expected the text '{text}'" for what, text in expected.items() if text not in flat)
+counts = re.findall(r"([\d,]+) (?:with the defaults|records, which is the high watermark)", flat)
+problems.extend(f"says {count} records where the defaults give {held:,}" for count in counts if count != f"{held:,}")
+if len(counts) < 3:
+    problems.append(f"found {len(counts)} of the 3 places that give the number of records held")
 
 limits = dict(re.findall(r"(BYTES_PER_\w+) = ([\d_]+)", read(consumer.format("test") + "RetainedHeapTest.java")))
 rows = {
