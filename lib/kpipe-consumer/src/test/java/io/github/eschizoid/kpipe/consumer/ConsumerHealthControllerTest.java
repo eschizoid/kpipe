@@ -12,6 +12,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -94,7 +95,7 @@ class ConsumerHealthControllerTest {
   @Test
   void recordOutcomeNoopWhenCircuitBreakerDisabled() {
     final var health = new ConsumerHealthController(null, null, scheduler, hook, hook);
-    health.recordOutcome(false);
+    outcome(health, false);
     assertEquals(CircuitBreakerState.CLOSED, health.circuitBreakerState());
     assertEquals(0, hook.trips);
   }
@@ -104,11 +105,11 @@ class ConsumerHealthControllerTest {
     final var cb = new CircuitBreakerController(0.5, 4, Duration.ofMillis(500));
     final var health = new ConsumerHealthController(null, cb, scheduler, hook, hook);
 
-    health.recordOutcome(false);
-    health.recordOutcome(false);
+    outcome(health, false);
+    outcome(health, false);
     assertEquals(CircuitBreakerState.CLOSED, health.circuitBreakerState(), "window not full yet");
-    health.recordOutcome(false);
-    health.recordOutcome(false);
+    outcome(health, false);
+    outcome(health, false);
     assertEquals(CircuitBreakerState.OPEN, health.circuitBreakerState(), "100% failures over full window trips");
 
     assertTrue(health.isHeldBy(PauseSource.CIRCUIT_BREAKER));
@@ -120,14 +121,14 @@ class ConsumerHealthControllerTest {
   void openIgnoresIncomingOutcomes() {
     final var cb = new CircuitBreakerController(0.5, 2, Duration.ofMillis(500));
     final var health = new ConsumerHealthController(null, cb, scheduler, hook, hook);
-    health.recordOutcome(false);
-    health.recordOutcome(false);
+    outcome(health, false);
+    outcome(health, false);
     assertEquals(CircuitBreakerState.OPEN, health.circuitBreakerState());
 
     // In-flight successes arriving after the trip must not unwedge OPEN — only the probe timer
     // does.
-    health.recordOutcome(true);
-    health.recordOutcome(true);
+    outcome(health, true);
+    outcome(health, true);
     assertEquals(CircuitBreakerState.OPEN, health.circuitBreakerState());
   }
 
@@ -136,8 +137,8 @@ class ConsumerHealthControllerTest {
     final var cb = new CircuitBreakerController(0.5, 2, Duration.ofMillis(150));
     final var health = new ConsumerHealthController(null, cb, scheduler, hook, hook);
 
-    health.recordOutcome(false);
-    health.recordOutcome(false);
+    outcome(health, false);
+    outcome(health, false);
     assertEquals(CircuitBreakerState.OPEN, health.circuitBreakerState());
 
     // Probe is scheduled 150ms out; wait for it to fire by latching on the resume hook signal.
@@ -152,12 +153,12 @@ class ConsumerHealthControllerTest {
     final var cb = new CircuitBreakerController(0.5, 2, Duration.ofMillis(100));
     final var health = new ConsumerHealthController(null, cb, scheduler, hook, hook);
 
-    health.recordOutcome(false);
-    health.recordOutcome(false);
+    outcome(health, false);
+    outcome(health, false);
     assertTrue(hook.awaitResumeCall(Duration.ofSeconds(5)), "probe should have fired and called onResume");
     assertEquals(CircuitBreakerState.HALF_OPEN, health.circuitBreakerState());
 
-    health.recordOutcome(true);
+    outcome(health, true);
     assertEquals(CircuitBreakerState.CLOSED, health.circuitBreakerState());
   }
 
@@ -166,12 +167,12 @@ class ConsumerHealthControllerTest {
     final var cb = new CircuitBreakerController(0.5, 2, Duration.ofMillis(100));
     final var health = new ConsumerHealthController(null, cb, scheduler, hook, hook);
 
-    health.recordOutcome(false);
-    health.recordOutcome(false);
+    outcome(health, false);
+    outcome(health, false);
     assertTrue(hook.awaitResumeCall(Duration.ofSeconds(5)), "probe should have fired and called onResume");
     assertEquals(CircuitBreakerState.HALF_OPEN, health.circuitBreakerState());
 
-    health.recordOutcome(false);
+    outcome(health, false);
     assertEquals(CircuitBreakerState.OPEN, health.circuitBreakerState());
     assertEquals(2, hook.trips, "the half-open failure should fire another trip");
   }
@@ -180,8 +181,8 @@ class ConsumerHealthControllerTest {
   void shutdownCancelsPendingProbe() throws InterruptedException {
     final var cb = new CircuitBreakerController(0.5, 2, Duration.ofMillis(200));
     final var health = new ConsumerHealthController(null, cb, scheduler, hook, hook);
-    health.recordOutcome(false);
-    health.recordOutcome(false);
+    outcome(health, false);
+    outcome(health, false);
     assertEquals(CircuitBreakerState.OPEN, health.circuitBreakerState());
 
     health.shutdown();
@@ -329,7 +330,7 @@ class ConsumerHealthControllerTest {
       final var idx = i;
       Thread.ofVirtual().start(() -> {
         try {
-          health.recordOutcome(idx % 3 != 0);
+          outcome(health, idx % 3 != 0);
         } finally {
           done.countDown();
         }
@@ -390,5 +391,14 @@ class ConsumerHealthControllerTest {
     public void onCircuitBreakerStateChange(final CircuitBreakerState state) {
       if (state == CircuitBreakerState.OPEN) trips++;
     }
+  }
+
+  /// Takes one record through the breaker as the consumer does: admitted, given an outcome, and
+  /// finished.
+  private static void outcome(final ConsumerHealthController health, final boolean success) {
+    final var record = new ConsumerRecord<byte[], byte[]>("t", 0, 0L, null, null);
+    health.admit(record);
+    health.recordOutcome(record, success);
+    health.recordFinished(record);
   }
 }

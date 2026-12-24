@@ -74,6 +74,11 @@ metric, or log from the filter itself, where `RecordContext.current()` gives the
 | `withWaitForMessagesTimeout(Duration)`                            | How long close waits for dispatched records to finish. Also applies inside `Handle.shutdownGracefully(Duration)`: its close waits this long again for records still dispatched when its own timeout ends.                                                                                                                                                                                                                                                                                                             |
 | `withSchemaRegistry(SchemaResolver)`                              | Switch an Avro/Protobuf stream to per-record SR lookup. Throws for other formats; not allowed together with `skipBytes`.                                                                                                                                                                                                                                                                                                                                                                                              |
 
+When the circuit breaker has been open for its open duration, one record at a time goes through. The first one that
+succeeds closes the breaker, and the first one that fails opens it again. A filtered record or a bad record does not
+decide, so the next one goes through. KPipe fetches the records it held back again, and processes them once the breaker
+is closed.
+
 ### Terminals — each returns `Sink<T>`
 
 | Method                               | Semantics                                                                                                                                                                                                                                                                                                                                                                 |

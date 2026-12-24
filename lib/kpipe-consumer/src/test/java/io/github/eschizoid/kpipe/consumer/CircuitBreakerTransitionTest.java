@@ -1,6 +1,7 @@
 package io.github.eschizoid.kpipe.consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -16,6 +17,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
 
 /// Deterministic state-machine transition tests for the circuit breaker, driven directly through
@@ -232,7 +234,7 @@ class CircuitBreakerTransitionTest {
   /// Drives the breaker CLOSED → OPEN by feeding a full window of failures, then asserts the trip
   /// happened. Shared setup for the HALF_OPEN tests.
   private static void tripToOpen(final ConsumerHealthController hc) {
-    for (int i = 0; i < 4; i++) hc.recordOutcome(false);
+    for (int i = 0; i < 4; i++) outcome(hc, false);
     assertSame(CircuitBreakerState.OPEN, hc.circuitBreakerState(), "full window of failures must trip to OPEN");
   }
 
@@ -251,7 +253,7 @@ class CircuitBreakerTransitionTest {
     assertSame(CircuitBreakerState.HALF_OPEN, hc.circuitBreakerState());
 
     // The probe record fails → HALF_OPEN → OPEN. Window restarts and a fresh probe is scheduled.
-    hc.recordOutcome(false);
+    outcome(hc, false);
     assertSame(CircuitBreakerState.OPEN, hc.circuitBreakerState(), "failed probe must drop back to OPEN");
     assertEquals(2, hook.trips.get(), "a re-trip from HALF_OPEN counts as a trip");
     assertEquals(2, scheduler.scheduled.size(), "a re-trip arms a second probe timer");
@@ -268,7 +270,7 @@ class CircuitBreakerTransitionTest {
     assertSame(CircuitBreakerState.HALF_OPEN, hc.circuitBreakerState());
 
     // The probe record succeeds → HALF_OPEN → CLOSED.
-    hc.recordOutcome(true);
+    outcome(hc, true);
     assertSame(CircuitBreakerState.CLOSED, hc.circuitBreakerState(), "successful probe must close the breaker");
 
     // Prove the window was genuinely reset, not merely re-read: a single fresh failure must NOT
@@ -276,11 +278,66 @@ class CircuitBreakerTransitionTest {
     // even though the pre-reset window was saturated with failures. Three failures fill only 3 of
     // the
     // 4 reset slots, so shouldTrip's full-window guard holds and no second trip fires.
-    hc.recordOutcome(false);
-    hc.recordOutcome(false);
-    hc.recordOutcome(false);
+    outcome(hc, false);
+    outcome(hc, false);
+    outcome(hc, false);
     assertSame(CircuitBreakerState.CLOSED, hc.circuitBreakerState(), "window must be reset after close, not stale");
     assertEquals(1, hook.trips.get(), "no re-trip until the fresh window fills");
+  }
+
+  /// A record dispatched before the trip says how the downstream system was then.
+  @Test
+  void onlyAProbeDecidesWhileHalfOpen() {
+    final var scheduler = new CapturingScheduler();
+    final var hc = newController(new RecordingHook(), scheduler);
+    final var earlier = record();
+    assertTrue(hc.admit(earlier));
+    tripToOpen(hc);
+    assertFalse(hc.admit(record()), "nothing goes through while OPEN");
+    scheduler.fireLatest();
+    final var probe = record();
+    assertTrue(hc.admit(probe));
+
+    hc.recordOutcome(earlier, false);
+    hc.recordOutcome(earlier, true);
+    hc.recordFinished(earlier);
+    assertSame(CircuitBreakerState.HALF_OPEN, hc.circuitBreakerState());
+    assertFalse(hc.admit(record()), "the probe is still running");
+
+    hc.recordOutcome(probe, true);
+    assertSame(CircuitBreakerState.CLOSED, hc.circuitBreakerState());
+    assertTrue(hc.admit(record()));
+  }
+
+  @Test
+  void aProbeWithoutAnOutcomeMakesRoomForTheNext() {
+    final var scheduler = new CapturingScheduler();
+    final var hc = newController(new RecordingHook(), scheduler);
+    tripToOpen(hc);
+    scheduler.fireLatest();
+    final var filtered = record();
+    assertTrue(hc.admit(filtered));
+    assertTrue(hc.awaitingProbe());
+
+    hc.recordFiltered();
+    hc.recordFinished(filtered);
+
+    assertSame(CircuitBreakerState.HALF_OPEN, hc.circuitBreakerState());
+    assertFalse(hc.awaitingProbe());
+    assertTrue(hc.admit(record()));
+  }
+
+  /// Filtered records are part of the failure rate: the first failure is one record in four.
+  @Test
+  void aFilteredRecordCountsAsASuccessWhileClosed() {
+    final var hc = newController(new RecordingHook(), new CapturingScheduler());
+
+    for (int i = 0; i < 3; i++) hc.recordFiltered();
+    outcome(hc, false);
+
+    assertSame(CircuitBreakerState.CLOSED, hc.circuitBreakerState());
+    outcome(hc, false);
+    assertSame(CircuitBreakerState.OPEN, hc.circuitBreakerState());
   }
 
   @Test
@@ -290,11 +347,11 @@ class CircuitBreakerTransitionTest {
     final var hc = newController(hook, scheduler);
 
     // Window of 4: 2 successes then 2 failures → failureRate exactly 0.5 on the 4th (full) sample.
-    hc.recordOutcome(true);
-    hc.recordOutcome(true);
-    hc.recordOutcome(false);
+    outcome(hc, true);
+    outcome(hc, true);
+    outcome(hc, false);
     assertSame(CircuitBreakerState.CLOSED, hc.circuitBreakerState(), "1/4 failure rate must not trip");
-    hc.recordOutcome(false);
+    outcome(hc, false);
     assertSame(CircuitBreakerState.OPEN, hc.circuitBreakerState(), "exactly-at-threshold full window must trip");
     assertEquals(1, hook.trips.get());
   }
@@ -308,10 +365,10 @@ class CircuitBreakerTransitionTest {
     // Window of 4: 3 successes, 1 failure → 0.25 failure rate, below the 0.5 threshold. Even with
     // the
     // window full, the breaker must stay CLOSED.
-    hc.recordOutcome(true);
-    hc.recordOutcome(true);
-    hc.recordOutcome(true);
-    hc.recordOutcome(false);
+    outcome(hc, true);
+    outcome(hc, true);
+    outcome(hc, true);
+    outcome(hc, false);
     assertSame(CircuitBreakerState.CLOSED, hc.circuitBreakerState(), "0.25 failure rate must not trip a 0.5 breaker");
     assertEquals(0, hook.trips.get());
     assertTrue(scheduler.scheduled.isEmpty(), "no trip → no probe timer armed");
@@ -324,14 +381,14 @@ class CircuitBreakerTransitionTest {
     final var hc = newController(hook, scheduler);
 
     // 3 failures into a window of 4 — 100% failure rate, but the window is not yet full.
-    hc.recordOutcome(false);
-    hc.recordOutcome(false);
-    hc.recordOutcome(false);
+    outcome(hc, false);
+    outcome(hc, false);
+    outcome(hc, false);
     assertSame(CircuitBreakerState.CLOSED, hc.circuitBreakerState(), "must not trip before windowSize samples");
     assertEquals(0, hook.trips.get());
 
     // The 4th failure fills the window and crosses the threshold → trip.
-    hc.recordOutcome(false);
+    outcome(hc, false);
     assertSame(CircuitBreakerState.OPEN, hc.circuitBreakerState(), "trip fires only once the window is full");
     assertEquals(1, hook.trips.get());
   }
@@ -350,8 +407,8 @@ class CircuitBreakerTransitionTest {
     assertNotNull(scheduler.scheduled.getLast());
 
     // While OPEN, in-flight outcomes are ignored — only the probe timer leaves OPEN.
-    hc.recordOutcome(true);
-    hc.recordOutcome(false);
+    outcome(hc, true);
+    outcome(hc, false);
     assertSame(CircuitBreakerState.OPEN, hc.circuitBreakerState(), "outcomes while OPEN must not move the state");
     assertEquals(1, scheduler.scheduled.size(), "no extra probe armed by OPEN-state outcomes");
 
@@ -383,7 +440,7 @@ class CircuitBreakerTransitionTest {
     // No CircuitBreakerController → breaker disabled. recordOutcome must be a clean no-op.
     final var hc = new ConsumerHealthController(null, null, scheduler, hook, hook);
 
-    for (int i = 0; i < 50; i++) hc.recordOutcome(false);
+    for (int i = 0; i < 50; i++) outcome(hc, false);
 
     assertSame(CircuitBreakerState.CLOSED, hc.circuitBreakerState(), "disabled breaker stays CLOSED");
     assertEquals(0, hook.trips.get());
@@ -398,7 +455,7 @@ class CircuitBreakerTransitionTest {
 
     tripToOpen(hc); // CLOSED → OPEN
     scheduler.fireLatest(); // OPEN → HALF_OPEN
-    hc.recordOutcome(true); // HALF_OPEN → CLOSED
+    outcome(hc, true); // HALF_OPEN → CLOSED
 
     assertEquals(
       List.of(CircuitBreakerState.OPEN, CircuitBreakerState.HALF_OPEN, CircuitBreakerState.CLOSED),
@@ -411,5 +468,18 @@ class CircuitBreakerTransitionTest {
     final var cancelsBefore = scheduler.cancelCount;
     hc.shutdown();
     assertEquals(cancelsBefore, scheduler.cancelCount, "no pending probe to cancel after a clean close");
+  }
+
+  /// Takes one record through the breaker as the consumer does: admitted, given an outcome, and
+  /// finished.
+  private static void outcome(final ConsumerHealthController health, final boolean success) {
+    final var record = record();
+    health.admit(record);
+    health.recordOutcome(record, success);
+    health.recordFinished(record);
+  }
+
+  private static ConsumerRecord<byte[], byte[]> record() {
+    return new ConsumerRecord<>("t", 0, 0L, null, null);
   }
 }

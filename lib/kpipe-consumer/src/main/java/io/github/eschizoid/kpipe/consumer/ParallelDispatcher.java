@@ -104,7 +104,9 @@ final class ParallelDispatcher implements Dispatcher {
         } catch (final Throwable t) {
           LOGGER.log(
             Level.ERROR,
-            "Dispatched record task threw; the record's own error handling should have caught it",
+            "Dispatched record task threw for " +
+              RecordProcessor.position(record) +
+              "; the record's own error handling should have caught it",
             t
           );
         }

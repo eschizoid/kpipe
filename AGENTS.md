@@ -377,13 +377,13 @@ deliberately escape-hatch-only.
   it the right instrument there, not a disqualification.
 
   The age tick adds a second dimension: the scheduler is a **single** thread shared by every topic's tick, by the
-  flushes backpressure asks for and by the circuit-breaker probe, so a flush there that blocks also delays age flushes
-  on every other topic and the breaker's OPEN → `HALF_OPEN` transition. Size-triggered flushes run wherever the
-  dispatcher placed the record — a worker virtual thread under PARALLEL and KEY_ORDERED, but the **consumer thread
-  itself under SEQUENTIAL**, where a blocking sink stalls the poll loop and risks `max.poll.interval.ms` eviction, the
-  same end state the paused loop keeps polling to avoid. One-flush-at-a-time per route is a **guarantee**, not an
-  accident of lock placement: `BatchSink`'s javadoc tells implementers their sink need not be thread-safe, so relaxing
-  it would silently break any sink holding per-instance state.
+  flushes backpressure or a waiting circuit-breaker probe asks for and by the breaker's timer, so a flush there that
+  blocks also delays age flushes on every other topic and the breaker's OPEN → `HALF_OPEN` transition. Size-triggered
+  flushes run wherever the dispatcher placed the record — a worker virtual thread under PARALLEL and KEY_ORDERED, but
+  the **consumer thread itself under SEQUENTIAL**, where a blocking sink stalls the poll loop and risks
+  `max.poll.interval.ms` eviction, the same end state the paused loop keeps polling to avoid. One-flush-at-a-time per
+  route is a **guarantee**, not an accident of lock placement: `BatchSink`'s javadoc tells implementers their sink need
+  not be thread-safe, so relaxing it would silently break any sink holding per-instance state.
   `BatchPipelineWrapperConcurrencyTest.flushesForOneRouteNeverOverlap` asserts it — moving `sink.apply` outside the lock
   fails that test with the observed concurrency. Only the sink runs under the lock; the per-record outcome dispatch does
   not. Constructed in the consumer ctor, started in `start()`, drained in `close()` — and the drain also waits on a

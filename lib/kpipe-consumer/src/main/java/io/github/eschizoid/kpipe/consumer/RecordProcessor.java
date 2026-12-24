@@ -141,13 +141,21 @@ final class RecordProcessor {
     final var callbacks = new BatchPipelineWrapper.BatchCallbacks() {
       @Override
       public void markProcessed(final ConsumerRecord<byte[], byte[]> record, final Tracer.SpanScope span) {
-        counters.topic(record.topic()).processed.increment();
-        // Feed the circuit breaker / health window so batch outcomes count toward the failure
-        // rate, exactly like the per-record path. Both branches must report, or the rolling
-        // window would see only failures and trip spuriously.
-        health.recordOutcome(true);
-        markOffsetProcessed(record);
-        span.close();
+        try {
+          counters.topic(record.topic()).processed.increment();
+          // Feed the circuit breaker / health window so batch outcomes count toward the failure
+          // rate, exactly like the per-record path. Both branches must report, or the rolling
+          // window would see only failures and trip spuriously.
+          health.recordOutcome(record, true);
+          markOffsetProcessed(record);
+        } finally {
+          finished(record, span);
+        }
+      }
+
+      @Override
+      public void leftUnmarked(final ConsumerRecord<byte[], byte[]> record, final Tracer.SpanScope span) {
+        finished(record, span);
       }
 
       @Override
@@ -178,7 +186,7 @@ final class RecordProcessor {
             return null;
           });
         } finally {
-          span.close();
+          finished(record, span);
         }
       }
     };
@@ -220,10 +228,18 @@ final class RecordProcessor {
         }
       }
     } finally {
-      if (!buffered) span.close();
+      if (!buffered) finished(record, span);
       // In-flight count + backpressure-unpark handled by the dispatcher's `onComplete`
       // callback (`wakeIfBackpressureDrained`). See `KPipeConsumer.processRecords`.
     }
+  }
+
+  /// Ends a record's part in this processor, on every path a record can take: its span closes, and
+  /// a circuit-breaker probe makes room for the next one. A buffered record finishes when its
+  /// batch does.
+  private void finished(final ConsumerRecord<byte[], byte[]> record, final Tracer.SpanScope span) {
+    span.close();
+    health.recordFinished(record);
   }
 
   private Outcome tryProcessRecord(final ConsumerRecord<byte[], byte[]> record, final Tracer.SpanScope span) {
@@ -238,7 +254,8 @@ final class RecordProcessor {
     return runWithRetries(record, span, _ -> {
       final var delivered = driveSinkedPipeline(pipeline, record.value());
       markOffsetProcessed(record);
-      health.recordOutcome(true);
+      if (delivered) health.recordOutcome(record, true);
+      else health.recordFiltered();
       return delivered ? Outcome.PROCESSED : Outcome.FILTERED;
     });
   }
@@ -262,7 +279,8 @@ final class RecordProcessor {
     for (int attempt = 0; attempt <= maxRetries; attempt++) {
       if (attempt > 0) {
         counters.topic(record.topic()).retries.increment();
-        LOGGER.log(Level.DEBUG, "Retrying {0} (attempt {1} of {2})", position(record), attempt, maxRetries);
+        final int retry = attempt;
+        LOGGER.log(Level.DEBUG, () -> "Retrying %s (attempt %d of %d)".formatted(position(record), retry, maxRetries));
         try {
           Thread.sleep(retryBackoff.toMillis());
         } catch (final InterruptedException ie) {
@@ -445,7 +463,7 @@ final class RecordProcessor {
   ) {
     counters.topic(record.topic()).failed.increment();
     final var parked = park(record, cause, span);
-    if (!parked || !NonRetryableException.isNonRetryable(cause)) health.recordOutcome(false);
+    if (!parked || !NonRetryableException.isNonRetryable(cause)) health.recordOutcome(record, false);
     try {
       // A failure can reach here from inside an attempt, where the record is bound; the error
       // handler gets the record in the ProcessingError and never has a current record.
@@ -457,13 +475,7 @@ final class RecordProcessor {
       // The record is already parked, so a handler that throws, an Error included, changes
       // nothing else; only the JVM's own failures pass through.
       if (UncaughtErrorException.isJvmFailure(ex)) throw ex;
-      LOGGER.log(
-        Level.ERROR,
-        "Error handler threw while handling the failure of {0}: {1}",
-        position(record),
-        ex.getMessage(),
-        ex
-      );
+      LOGGER.log(Level.ERROR, () -> "Error handler threw while handling the failure of " + position(record), ex);
     }
   }
 
@@ -515,6 +527,7 @@ final class RecordProcessor {
   /// marked processed nor DLQ'd — at shutdown, re-fetch on restart is the right recovery, not a
   /// poisoned mark.
   void handleParallelRejection(final ConsumerRecord<byte[], byte[]> record, final RejectedExecutionException e) {
+    health.recordFinished(record);
     if (!consumerActive.getAsBoolean()) return;
     LOGGER.log(Level.WARNING, "Task submission rejected while the consumer was running", e);
     final var topic = counters.topic(record.topic());

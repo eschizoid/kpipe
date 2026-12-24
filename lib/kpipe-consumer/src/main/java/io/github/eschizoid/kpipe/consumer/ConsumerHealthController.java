@@ -4,6 +4,7 @@ import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.util.EnumSet;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -12,6 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 
 /// Host-level health controller. Composes pause arbitration, backpressure watermarks, and
 /// circuit-breaker orchestration behind a single façade.
@@ -30,8 +32,11 @@ import java.util.concurrent.atomic.AtomicReference;
 ///
 ///   * [#requestPause] / [#releasePause] for MANUAL pause; returns the "you caused the transition"
 ///     boolean so the caller can decide whether to wake the consumer thread.
+///   * [#admit] before each record is dispatched: the breaker lets every record through while
+///     `CLOSED`, none while `OPEN`, and one probe at a time while `HALF_OPEN`.
 ///   * [#recordOutcome] for per-record success/failure; drives the CB state machine and fires the
-///     pause callbacks itself when CB transitions cross.
+///     pause callbacks itself when CB transitions cross. [#recordFinished] follows for every
+///     record, whether or not it had an outcome.
 ///   * [#tickBackpressure] runs on every pass of the poll loop; drives the BP bitmask and fires the
 ///     pause callbacks.
 ///   * [#shutdown] cancels any pending probe timer on consumer close.
@@ -48,6 +53,9 @@ final class ConsumerHealthController {
 
     /// Invoked when the *last* held source releases the pause and the consumer resumes.
     void onResume();
+
+    /// Invoked when a circuit-breaker probe has finished, so the consumer can fetch again.
+    default void onProbeFinished() {}
   }
 
   /// Pure metric fan-out for backpressure and circuit-breaker events; KPipeConsumer feeds its
@@ -93,6 +101,11 @@ final class ConsumerHealthController {
   private final AtomicReference<CircuitBreakerState> cbState = new AtomicReference<>(CircuitBreakerState.CLOSED);
   private final AtomicLong cbOpenedAtNanos = new AtomicLong(0L);
   private volatile ScheduledFuture<?> cbProbeFuture;
+  /// Probes that have not finished. `ConsumerRecord` has identity equality, so a record that is
+  /// fetched again is a different probe.
+  private final Set<ConsumerRecord<?, ?>> probes = ConcurrentHashMap.newKeySet();
+  /// When the last probe was admitted. Used on the consumer thread only.
+  private long lastProbeNanos;
   private final ScheduledExecutorService scheduler;
 
   private final PauseLifecycleHook pauseHook;
@@ -262,21 +275,71 @@ final class ConsumerHealthController {
 
   // ─────────────────────────── Circuit breaker API ──────────────────────────
 
+  /// Whether `record` may be dispatched now. While `HALF_OPEN` a record that is let through becomes
+  /// a probe, and the next one waits until it has finished. A probe that takes longer than
+  /// `openDuration` does not hold up the next one, so a record that never finishes cannot stop the
+  /// consumer for good. Called on the consumer thread only.
+  ///
+  /// @param record the record about to be dispatched
+  /// @return `false` when the record must be fetched again later
+  boolean admit(final ConsumerRecord<?, ?> record) {
+    if (cbController == null) return true;
+    return switch (cbState.get()) {
+      case CLOSED -> true;
+      case OPEN -> false;
+      case HALF_OPEN -> {
+        if (awaitingProbe()) yield false;
+        lastProbeNanos = System.nanoTime();
+        yield probes.add(record);
+      }
+    };
+  }
+
+  /// Whether the breaker is `HALF_OPEN` and no further probe may start yet, so there is nothing to
+  /// fetch. Called on the consumer thread only.
+  boolean awaitingProbe() {
+    return probing() && System.nanoTime() - lastProbeNanos < cbController.openDuration().toNanos();
+  }
+
+  /// Whether the breaker is `HALF_OPEN` with a probe that has not finished.
+  boolean probing() {
+    return cbState.get() == CircuitBreakerState.HALF_OPEN && !probes.isEmpty();
+  }
+
+  /// Reports that nothing more will happen to `record`. A probe can finish without an outcome, for
+  /// example when it is filtered or is a bad record; the breaker then stays `HALF_OPEN` and the
+  /// next record is the probe.
+  ///
+  /// @param record a record that was admitted
+  void recordFinished(final ConsumerRecord<?, ?> record) {
+    if (cbController == null || probes.isEmpty()) return;
+    if (probes.remove(record)) pauseHook.onProbeFinished();
+  }
+
+  /// Records that a record was filtered before it reached its sink. It counts as a success in the
+  /// window, but it does not close a `HALF_OPEN` breaker, because the sink was not called.
+  void recordFiltered() {
+    if (cbController != null && cbState.get() == CircuitBreakerState.CLOSED) cbWindow.record(true);
+  }
+
   /// Records a per-record outcome and drives the CB state machine:
   ///
   ///   * `CLOSED + failure` (threshold crossed) → `OPEN` (CAS, pause, schedule probe)
-  ///   * `HALF_OPEN + success` → `CLOSED` (CAS, window reset)
-  ///   * `HALF_OPEN + failure` → `OPEN` (CAS, pause, restart probe)
+  ///   * `HALF_OPEN + a probe's success` → `CLOSED` (CAS, window reset)
+  ///   * `HALF_OPEN + a probe's failure` → `OPEN` (CAS, pause, restart probe)
   ///
   /// Outcomes that arrive while `OPEN` (in-flight remnants from before the trip) are ignored —
   /// only the probe timer leaves `OPEN`, and feeding them into stats would skew the window the
-  /// breaker uses to re-evaluate later.
+  /// breaker uses to re-evaluate later. So are remnants that arrive while `HALF_OPEN`: they say how
+  /// the downstream system was when they started, not how it is now.
   ///
+  /// @param record  the record the outcome belongs to
   /// @param success `true` for a successful record, `false` for a failure
-  void recordOutcome(final boolean success) {
+  void recordOutcome(final ConsumerRecord<?, ?> record, final boolean success) {
     if (cbController == null) return;
     final var current = cbState.get();
     if (current == CircuitBreakerState.OPEN) return;
+    if (current == CircuitBreakerState.HALF_OPEN && !probes.contains(record)) return;
     cbWindow.record(success);
 
     if (current == CircuitBreakerState.CLOSED) {
@@ -345,8 +408,8 @@ final class ConsumerHealthController {
     }
   }
 
-  /// One-shot probe-timer callback. CAS OPEN → HALF_OPEN and fire the resume callback; the next
-  /// record's outcome drives the final transition. Lost CAS = already moved on (manual resume /
+  /// One-shot probe-timer callback. CAS OPEN → HALF_OPEN and fire the resume callback; the probe's
+  /// outcome drives the final transition. Lost CAS = already moved on (manual resume /
   /// shutdown), no-op.
   private void tryHalfOpen() {
     if (!cbState.compareAndSet(CircuitBreakerState.OPEN, CircuitBreakerState.HALF_OPEN)) return;
@@ -355,7 +418,7 @@ final class ConsumerHealthController {
     cbProbeFuture = null;
     final var openedAt = cbOpenedAtNanos.get();
     final var openMs = openedAt == 0L ? 0L : TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - openedAt);
-    LOGGER.log(Level.INFO, "Circuit breaker probing: open for {0} ms, resuming consumer", openMs);
+    LOGGER.log(Level.INFO, "Circuit breaker probing: open for {0} ms, letting one record through", openMs);
     metricsObserver.onCircuitBreakerStateChange(CircuitBreakerState.HALF_OPEN);
     if (releasePause(PauseSource.CIRCUIT_BREAKER)) pauseHook.onResume();
   }

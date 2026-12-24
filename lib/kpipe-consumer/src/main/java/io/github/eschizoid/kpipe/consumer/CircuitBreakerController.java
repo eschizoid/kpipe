@@ -25,8 +25,12 @@ import java.util.Objects;
 ///   * `OPEN` — consumer is paused. When the breaker trips, a one-shot task is scheduled to
 ///     fire after `openDuration`; the task flips the state to `HALF_OPEN` and resumes Kafka
 ///     polling. No periodic tick — `openDuration` is encoded in the scheduled delay itself.
-///   * `HALF_OPEN` — the next record's outcome decides: success → `CLOSED` (window reset),
-///     failure → `OPEN` (timer restarted).
+///     Records that were fetched but not dispatched when the breaker tripped are fetched again.
+///   * `HALF_OPEN` — one record at a time goes through, and the first one to succeed or fail
+///     decides: success → `CLOSED` (window reset), failure → `OPEN` (timer restarted). A record
+///     that says nothing about the downstream system, because it was filtered or is a bad record,
+///     decides nothing and the next one goes through. So does another record each time a probe
+///     has run for `openDuration` without finishing.
 ///
 /// @param failureThreshold the failure rate (0.0..1.0) at or above which the breaker trips
 /// @param windowSize       the rolling sample size used by the host's outcome window
@@ -56,5 +60,4 @@ public record CircuitBreakerController(double failureThreshold, int windowSize, 
     if (totalSamples < windowSize) return false;
     return failureRate >= failureThreshold;
   }
-
 }
