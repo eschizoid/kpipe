@@ -8,7 +8,9 @@ import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.function.Predicate;
@@ -31,13 +33,16 @@ class MemoryOrderingTest {
   private static final String TOPIC = "orders";
   private static final int ROUNDS = Integer.getInteger("kpipe.memoryOrderingRounds", 200);
   private static final int STATES_PER_ROUND = 1_000;
+  /// Long enough for the other thread to wake up at the start of a round.
+  private static final int SPINS = 10_000;
 
-  /// What a record's processing leaves behind, as plain memory. It is an object of its own so that
-  /// it does not share a cache line with whatever announces it.
+  /// What a record's processing leaves behind. The tests write and read it with plain accesses,
+  /// which order nothing.
   private static final class Effect {
 
-    int value;
-    /// Wider than a cache line, which is 128 bytes on some arm64 CPUs.
+    final AtomicInteger value = new AtomicInteger();
+    /// Wider than a cache line, which is 128 bytes on some arm64 CPUs, so that two effects never
+    /// share one.
     private final long[] padding = new long[32];
   }
 
@@ -56,16 +61,19 @@ class MemoryOrderingTest {
       boolean stale;
     }
 
+    // Opaque accesses, unlike plain ones, are not reordered by the compiler here. What goes wrong
+    // is the CPU's doing.
     final var broken = race(
       _ -> new State(),
       state -> {
-        state.effect.value = 1;
-        state.announcement.value = 1;
+        state.effect.value.setOpaque(1);
+        state.announcement.value.setOpaque(1);
       },
       state -> {
-        final var announced = state.announcement.value;
-        final var effect = state.effect.value;
-        state.stale = announced == 1 && effect == 0;
+        cache(state.effect);
+        await(() -> state.announcement.value.getOpaque() == 1);
+        final var announced = state.announcement.value.getOpaque();
+        state.stale = announced == 1 && state.effect.value.getOpaque() == 0;
       },
       state -> state.stale
     );
@@ -93,13 +101,13 @@ class MemoryOrderingTest {
     final var broken = race(
       _ -> new State(),
       state -> {
-        state.effect.value = 1;
+        state.effect.value.setPlain(1);
         state.ledger.markProcessed(TOPIC, 0, 0L);
       },
       state -> {
-        final var frontier = state.ledger.frontier(partition);
-        final var effect = state.effect.value;
-        state.stale = frontier.equals(OptionalLong.of(1L)) && effect == 0;
+        cache(state.effect);
+        final var passed = await(() -> state.ledger.frontier(partition).equals(OptionalLong.of(1L)));
+        state.stale = passed && state.effect.value.getPlain() == 0;
       },
       state -> state.stale
     );
@@ -167,19 +175,40 @@ class MemoryOrderingTest {
     try (final var dispatcher = new KeyOrderedDispatcher(keys)) {
       for (int i = 0; i < records; i++) {
         final var effect = perKey[i % keys];
-        dispatcher.dispatch(consumerRecords.get(i % keys), () -> effect.value++, () -> {});
+        dispatcher.dispatch(
+          consumerRecords.get(i % keys),
+          () -> effect.value.setPlain(effect.value.getPlain() + 1),
+          () -> {}
+        );
         // Lets queues run empty, so that a key keeps moving to a new thread.
         while (dispatcher.drainableCount() > keys) Thread.onSpinWait();
       }
       TestAwaits.pollUntil(() -> dispatcher.drainableCount() == 0, Duration.ofSeconds(60), "every record ran");
 
-      for (final var effect : perKey) assertEquals(records / keys, effect.value);
+      for (final var effect : perKey) assertEquals(records / keys, effect.value.getPlain());
     }
   }
 
+  /// Brings `effect` into this CPU's cache with its old value. The other CPU then has to take the
+  /// cache line away before its write counts, which gives a later write time to overtake it.
+  private static void cache(final Effect effect) {
+    if (effect.value.getOpaque() != 0) Thread.onSpinWait();
+  }
+
+  /// Spins until `condition` holds, for a bounded number of tries.
+  ///
+  /// @return whether it held
+  private static boolean await(final BooleanSupplier condition) {
+    for (int i = 0; i < SPINS; i++) if (condition.getAsBoolean()) return true;
+    return false;
+  }
+
+  /// One state and whether the thread running `second` has reached it.
+  private record Slot<S>(S state, AtomicInteger reached) {}
+
   /// Runs `first` and `second` at the same time on each of many fresh states and counts the states
-  /// that end up `broken`. Each thread walks the same array, which keeps the two close together
-  /// without a barrier per state that would order their memory accesses.
+  /// that end up `broken`. `first` waits at each state until the other thread is there. That wait
+  /// uses opaque accesses, so it orders none of the accesses to the state itself.
   private static <S> long race(
     final IntFunction<S> newState,
     final Consumer<S> first,
@@ -189,24 +218,33 @@ class MemoryOrderingTest {
     var count = 0L;
     final var start = new CyclicBarrier(2);
     for (int round = 0; round < ROUNDS; round++) {
-      final var states = IntStream.range(0, STATES_PER_ROUND).mapToObj(newState).toList();
+      final var slots = IntStream.range(0, STATES_PER_ROUND)
+        .mapToObj(i -> new Slot<>(newState.apply(i), new AtomicInteger()))
+        .toList();
       final var other = CompletableFuture.runAsync(
-        () -> walk(start, states, second),
+        () ->
+          walk(start, slots, slot -> {
+            slot.reached().setOpaque(1);
+            second.accept(slot.state());
+          }),
         r -> Thread.ofPlatform().daemon().start(r)
       );
-      walk(start, states, first);
+      walk(start, slots, slot -> {
+        await(() -> slot.reached().getOpaque() == 1);
+        first.accept(slot.state());
+      });
       other.get(60, TimeUnit.SECONDS);
-      count += states.stream().filter(broken).count();
+      count += slots.stream().map(Slot::state).filter(broken).count();
     }
     return count;
   }
 
-  private static <S> void walk(final CyclicBarrier start, final Iterable<S> states, final Consumer<S> action) {
+  private static <T> void walk(final CyclicBarrier start, final Iterable<T> slots, final Consumer<T> action) {
     try {
       start.await(60, TimeUnit.SECONDS);
     } catch (final Exception e) {
       throw new IllegalStateException(e);
     }
-    for (final var state : states) action.accept(state);
+    for (final var slot : slots) action.accept(slot);
   }
 }
