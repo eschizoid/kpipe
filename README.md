@@ -218,30 +218,34 @@ testImplementation("io.github.eschizoid:kpipe-test")
 
 ## Performance
 
-The guarantees cost little. KPipe `PARALLEL` matches Atleon, the fastest alternative that keeps at-least-once, within
-the error bands at every load, and runs 5 to 8 times faster than Confluent Parallel Consumer. Thousands of records per
-second, all runtimes on the same machine:
+KPipe runs 4 to 7 times faster than Confluent Parallel Consumer. Atleon, the fastest alternative that keeps
+at-least-once, is level with KPipe `PARALLEL` when records carry no work and 18% faster at 100 µs and 1 ms. Its
+key-ordered mode is 12 to 18% faster than KPipe `KEY_ORDERED`. KPipe allocates less memory per record than Atleon at
+every load. Thousands of records per second, all runtimes on the same machine:
 
 | Runtime                                 | 0 µs work per record |   100 µs |     1 ms |
 | --------------------------------------- | -------------------: | -------: | -------: |
-| **KPipe `PARALLEL`**                    |             713 ± 59 | 516 ± 72 | 544 ± 38 |
-| Atleon parallel                         |             656 ± 26 | 543 ± 19 | 522 ± 27 |
-| **KPipe `KEY_ORDERED`**                 |             658 ± 38 | 503 ± 35 | 316 ± 12 |
-| Atleon key-ordered                      |             778 ± 33 | 496 ± 20 | 335 ± 10 |
-| Confluent Parallel Consumer             |              117 ± 2 |   96 ± 2 |   70 ± 1 |
-| Confluent Parallel Consumer key-ordered |              106 ± 2 |   83 ± 2 |   62 ± 1 |
-| Reactor Kafka                           |             863 ± 37 |  348 ± 8 |   85 ± 1 |
-| Raw `KafkaConsumer` + virtual threads   |           1,001 ± 85 | 707 ± 55 | 685 ± 47 |
+| **KPipe `PARALLEL`**                    |             743 ± 59 | 502 ± 35 | 483 ± 30 |
+| Atleon parallel                         |             726 ± 22 | 593 ± 22 | 571 ± 21 |
+| **KPipe `KEY_ORDERED`**                 |             719 ± 47 | 514 ± 41 | 304 ± 12 |
+| Atleon key-ordered                      |             848 ± 31 | 573 ± 21 |  354 ± 7 |
+| Confluent Parallel Consumer             |              123 ± 3 |  113 ± 3 |   71 ± 1 |
+| Confluent Parallel Consumer key-ordered |              109 ± 3 |  102 ± 2 |   65 ± 1 |
+| Raw `KafkaConsumer` + virtual threads   |            992 ± 120 | 688 ± 47 | 661 ± 46 |
 
-The raw loop and, with no work per record, Reactor Kafka run faster, and neither holds the guarantee. The raw loop has
-no backpressure and no offset tracking; KPipe `PARALLEL` runs at 0.71 to 0.79 of it, and that gap is what the guarantees
-cost. The Reactor Kafka run committed the latest acknowledged offset, so it did not hold at-least-once when records
-finished out of order. With no work per record, KPipe `KEY_ORDERED` runs at 0.85 of Atleon's key-ordered mode.
+The raw loop runs faster and does not hold the guarantee: it has no backpressure and no offset tracking. KPipe
+`PARALLEL` runs at 0.73 to 0.75 of it. Reactor Kafka is in the
+[full capture](benchmarks/results/2026-12-24/2026-12-24-ci-parallel.md), where two of its three figures are not valid.
+
+At 500 records per second, `PARALLEL` adds 0.02 to 0.03 ms to the median time a record takes in the raw loop
+([latency capture](benchmarks/results/2026-12-24/2026-12-24-ci-latency.md)).
 
 The at-least-once claim is tested, not asserted. [Fray](https://github.com/cmu-pasta/fray) controlled-concurrency suites
 and property tests explore thread interleavings over the offset lifecycle, and breaking an invariant on purpose makes
-them fail ([docs/OFFSET-INVARIANTS.md](docs/OFFSET-INVARIANTS.md)). Latency, allocation, methodology and raw data are in
-[`benchmarks/`](benchmarks).
+them fail ([docs/OFFSET-INVARIANTS.md](docs/OFFSET-INVARIANTS.md)). In a run of five and a half hours per processing
+mode, about 40 million records each, every record was processed or dead-lettered and memory did not grow
+([soak capture](benchmarks/results/2026-12-24/2026-12-24-ci-soak.md)). Latency, allocation, methodology and raw data are
+in [`benchmarks/`](benchmarks).
 
 ## When to use something else
 
