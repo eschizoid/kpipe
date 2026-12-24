@@ -253,8 +253,9 @@ or returns null answers `503` with `{"healthy": false}`. `HEAD` answers like `GE
 answers `405` with `Allow: GET, HEAD`. The `HEALTH_HTTP_ENABLED` (default `true`), `HEALTH_HTTP_HOST` (`0.0.0.0`),
 `HEALTH_HTTP_PORT` (`8080`) and `HEALTH_HTTP_PATH` (`/health`) environment variables configure it.
 
-Use the endpoint for alerts and readiness probes. A restart fixes neither a failing downstream system nor a missing ACL,
-so do not restart a consumer because of a `503`; for a liveness probe, serve `handle.health().running()` yourself.
+Use the endpoint for alerts and readiness probes. For a liveness probe, serve `handle.health().running()` yourself,
+because a restart fixes neither a failing downstream system nor a missing ACL. If a consumer is still unhealthy after
+its cause is fixed, see the [runbook](RUNBOOK.md#no-records-are-consumed).
 
 ## Local dashboard
 
