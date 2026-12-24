@@ -56,8 +56,8 @@ public final class SoakHarness {
   private static final String TOPIC = "soak";
   private static final String DEAD_LETTERS = "soak-dlq";
   private static final int PARTITIONS = 6;
-  private static final Duration MEMBER_EVERY = Duration.ofMinutes(5);
-  private static final Duration MEMBER_STAYS = Duration.ofMinutes(1);
+  private static final Duration MEMBER_EVERY = Duration.ofSeconds(Integer.getInteger("soak.memberEverySeconds", 300));
+  private static final Duration MEMBER_STAYS = MEMBER_EVERY.dividedBy(5);
   private static final Duration DRAIN = Duration.ofMinutes(5);
 
   /// Fails on purpose, on the first attempt or on each one.
@@ -197,6 +197,7 @@ public final class SoakHarness {
       visitor.interrupt();
       visitor.join();
       missing = awaitAllDone();
+      if (missing > 0) System.out.println("After the wait: " + consumer.health() + " " + consumer.metrics());
     }
     return report(samples, missing);
   }
@@ -261,9 +262,7 @@ public final class SoakHarness {
   private void comeAndGo() {
     try {
       while (true) {
-        Thread.sleep(
-          MEMBER_EVERY.compareTo(config.length().dividedBy(4)) < 0 ? MEMBER_EVERY : config.length().dividedBy(4)
-        );
+        Thread.sleep(MEMBER_EVERY);
         try (final var member = consumer()) {
           member.start();
           Thread.sleep(MEMBER_STAYS);
@@ -276,6 +275,10 @@ public final class SoakHarness {
 
   private void finished(final int partition, final long offset) {
     done[partition].getAndUpdate((int) (offset / Long.SIZE), bits -> bits | (1L << (offset % Long.SIZE)));
+  }
+
+  private boolean isFinished(final int partition, final long offset) {
+    return (done[partition].get((int) (offset / Long.SIZE)) & (1L << (offset % Long.SIZE))) != 0;
   }
 
   private void leakThread() {
@@ -334,13 +337,30 @@ public final class SoakHarness {
       final var ends = admin.listOffsets(latest).all().get(30, TimeUnit.SECONDS);
       while (true) {
         var missing = 0L;
+        final var ranges = new ArrayList<String>();
         for (final var end : ends.entrySet()) {
-          final var bits = done[end.getKey().partition()];
-          for (long offset = 0; offset < end.getValue().offset(); offset++) {
-            if ((bits.get((int) (offset / Long.SIZE)) & (1L << (offset % Long.SIZE))) == 0) missing++;
+          final var partition = end.getKey().partition();
+          var from = -1L;
+          for (long offset = 0; offset <= end.getValue().offset(); offset++) {
+            final var gap = offset < end.getValue().offset() && !isFinished(partition, offset);
+            if (gap) missing++;
+            if (gap && from < 0) from = offset;
+            if (!gap && from >= 0) {
+              ranges.add(
+                "partition %d: %d to %d of %d".formatted(partition, from, offset - 1, end.getValue().offset())
+              );
+              from = -1;
+            }
           }
         }
-        if (missing == 0 || System.nanoTime() > deadline) return missing;
+        if (missing == 0) return 0;
+        if (System.nanoTime() > deadline) {
+          ranges
+            .stream()
+            .limit(50)
+            .forEach(range -> System.out.println("Never processed: " + range));
+          return missing;
+        }
         Thread.sleep(1_000);
       }
     }

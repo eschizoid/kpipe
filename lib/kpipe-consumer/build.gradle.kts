@@ -125,7 +125,7 @@ tasks.register<JavaExec>("soak") {
       .get()
       .asFile.absolutePath,
   )
-  listOf("soak.mode", "soak.minutes", "soak.ratePerSecond", "soak.leak").forEach { name ->
+  listOf("soak.mode", "soak.minutes", "soak.ratePerSecond", "soak.leak", "soak.memberEverySeconds").forEach { name ->
     providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
   }
 }
