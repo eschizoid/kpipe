@@ -85,6 +85,8 @@ public class KPipeConsumer implements AutoCloseable {
   private final Set<String> topics;
   private final Duration pollTimeout;
   private final AtomicReference<Thread> consumerThread = new AtomicReference<>();
+  /// The thread running [#start], until the consumer thread takes over or the start is abandoned.
+  private volatile Thread startingThread;
   private final Duration waitForMessagesTimeout;
   private final Duration threadTerminationTimeout;
   private final OffsetManager offsetManager;
@@ -145,8 +147,8 @@ public class KPipeConsumer implements AutoCloseable {
   /// Released by `close()` so callers blocked in [#awaitShutdown(Duration)] unblock when the
   /// consumer reaches CLOSED. Initialised once so the latch is stable across reconfiguration.
   private final CountDownLatch shutdownLatch = new CountDownLatch(1);
-  /// Writes the metrics log line every [#metricsLogInterval]. Started at the end of `start()`
-  /// when the interval is set; interrupted at the start of `close()`.
+  /// Writes the metrics log line every [#metricsLogInterval]. Started by `start()` when the
+  /// interval is set; interrupted when the consumer closes.
   private volatile Thread metricsLogThread;
   private final Duration metricsLogInterval;
   /// Each assigned partition's last lag reading. Read and written only on the consumer thread.
@@ -509,8 +511,9 @@ public class KPipeConsumer implements AutoCloseable {
   /// dispatched, then flushes the records buffered for batches.
   ///
   /// @param timeout maximum time to wait for dispatched records to finish before closing
-  /// @return `true` if nothing is left in flight once close returns, buffered batch records
-  ///     included; `false` if records remained when shutdown forced through
+  /// @return `true` if the consumer is closed and nothing is left in flight, buffered batch
+  ///     records included; `false` if records remained when shutdown forced through, or if a
+  ///     consumer that was still starting could not close in time
   public boolean shutdownGracefully(final Duration timeout) {
     Objects.requireNonNull(timeout, "timeout cannot be null");
     // Snapshot state once. CLOSED → nothing to drain, already done.
@@ -522,7 +525,7 @@ public class KPipeConsumer implements AutoCloseable {
     pause();
     final var idle = awaitDispatchIdle(timeout);
     close();
-    return idle && inFlight() == 0;
+    return idle && inFlight() == 0 && shutdownLatch.getCount() == 0;
   }
 
   /// Starts the thread that logs a metrics line every [#metricsLogInterval], when one is set.
@@ -567,25 +570,74 @@ public class KPipeConsumer implements AutoCloseable {
   }
 
   /// Starts the consumer thread and begins consuming messages from the configured topic. The
-  /// consumer will poll for records and process them asynchronously in virtual threads.
+  /// consumer will poll for records and process them asynchronously in virtual threads. Starting a
+  /// consumer that already runs does nothing.
   ///
-  /// @throws IllegalStateException if the consumer has already been started or was previously
-  ///     closed
+  /// When starting fails, the consumer closes and the failure is thrown. It cannot be started
+  /// again. The same happens, without a failure, when [#close] is called while this method runs.
+  ///
+  /// This thread owns everything it starts until the consumer thread runs. A `close()` before then
+  /// releases nothing itself, because this method would go on and create more. It changes the
+  /// state, and this method then takes down what it has started.
+  ///
+  /// @throws IllegalStateException if the consumer was closed
   public void start() {
     if (state.get() == ConsumerState.CLOSED) throw new IllegalStateException("Cannot restart a closed consumer");
     if (!state.compareAndSet(ConsumerState.CREATED, ConsumerState.RUNNING)) return;
+    startingThread = Thread.currentThread();
+    try {
+      startParts();
+      final var thread = consumerThread();
+      if (isRunning()) {
+        // The consumer thread now owns the teardown: it ends as soon as the state changes.
+        thread.start();
+        consumerThread.set(thread);
+        // A close() that came before the line above had no thread to wake.
+        if (!isRunning()) wakePollLoop(thread);
+      } else {
+        abandonStart();
+      }
+    } catch (final Throwable e) {
+      try {
+        // A consumer thread that runs takes everything down itself.
+        if (consumerThread.get() == null) abandonStart();
+      } catch (final Throwable suppressed) {
+        e.addSuppressed(suppressed);
+      }
+      throw e;
+    } finally {
+      startingThread = null;
+    }
+    if (isRunning()) LOGGER.log(Level.INFO, "Consumer started for topics {0}", topics);
+  }
 
+  /// Takes down what [#start] has started, when no consumer thread will.
+  private void abandonStart() {
+    transitionToClosing();
+    try {
+      releaseConstructedResources();
+    } finally {
+      closeKafkaConsumerQuietly();
+      state.set(ConsumerState.CLOSED);
+      shutdownLatch.countDown();
+    }
+  }
+
+  private void startParts() {
     exporter.start(metricsSource());
-
     if (offsetManager != null) offsetManager.start();
     batchWrappers.values().forEach(BatchPipelineWrapper::start);
     subscribe();
+    startMetricsLogThread();
+  }
 
+  /// The thread that polls and, once the consumer closes, releases every resource. Not started.
+  private Thread consumerThread() {
     final var threadLabel = topics.size() == 1 ? topics.iterator().next() : "topics-%d".formatted(topics.size());
-    final var thread = Thread.ofVirtual()
+    return Thread.ofVirtual()
       .name("kafka-consumer-%s-%s".formatted(threadLabel, UUID.randomUUID().toString().substring(0, 8)))
-      .uncaughtExceptionHandler((t, e) -> LOGGER.log(Level.ERROR, "Uncaught exception in thread {0}", t.getName(), e))
-      .start(() -> {
+      .uncaughtExceptionHandler((t, e) -> LOGGER.log(Level.ERROR, "Uncaught exception in thread " + t.getName(), e))
+      .unstarted(() -> {
         try {
           while (isRunning()) {
             processCommands();
@@ -659,10 +711,6 @@ public class KPipeConsumer implements AutoCloseable {
           }
         }
       });
-
-    consumerThread.set(thread);
-    startMetricsLogThread();
-    LOGGER.log(Level.INFO, "Consumer started for topics {0}", topics);
   }
 
   /// Pauses consumption from the topic. Any in-flight messages will continue processing, but no new
@@ -905,7 +953,7 @@ public class KPipeConsumer implements AutoCloseable {
 
   /// Closes this consumer, stopping message consumption and processing.
   ///
-  /// Three terminal paths converge on the same final state (`CLOSED`, latch released, all
+  /// Four terminal paths converge on the same final state (`CLOSED`, latch released, all
   /// resources freed):
   ///
   /// 1. **Never-started fast path.** CREATED → CLOSED via [#closeNeverStarted]: release every
@@ -921,6 +969,11 @@ public class KPipeConsumer implements AutoCloseable {
   ///    and return — tearing down resources here would race a live thread that still holds the
   ///    offset manager / producer. The thread's own finally handles the final transition when
   ///    it eventually exits.
+  ///
+  /// 4. **Abandoned start.** [#start] has not started the consumer thread yet. It owns what it has
+  ///    created so far and takes it down itself in [#abandonStart]. This method only waits for it,
+  ///    and only for `threadTerminationTimeout`, because no record is in flight. Called by code
+  ///    that `start()` runs, on its thread, it returns at once.
   ///
   /// The consumer thread's own finally (in [#start]) mirrors path 2's teardown when it
   /// self-terminates (uncaught throw, internal error). All terminal paths CAS-guard
@@ -939,7 +992,7 @@ public class KPipeConsumer implements AutoCloseable {
       closeNeverStarted();
       return;
     }
-    if (!transitionToClosing()) {
+    if (!transitionToClosing() || consumerThread.get() == null) {
       awaitTeardownInProgress();
       return;
     }
@@ -949,14 +1002,24 @@ public class KPipeConsumer implements AutoCloseable {
     finalizeAfterThreadJoined();
   }
 
-  /// A [#close] that finds the consumer already closing, because another caller is closing it or
-  /// its poll loop failed, waits for that teardown to finish, so `close()` still returns with
-  /// resources released. The wait is bounded by the drain and thread-termination budgets. On the
-  /// consumer thread itself it returns at once, since that thread is the teardown.
+  /// A [#close] that leaves the teardown to another thread, because another caller is closing the
+  /// consumer, its poll loop failed, or it is still starting, waits for that teardown to finish, so
+  /// `close()` still returns with resources released. The wait is bounded by the drain and
+  /// thread-termination budgets, or by the latter alone while the consumer is starting: it has
+  /// nothing to drain, and a start that runs the caller's code may never return. On the thread
+  /// that does the teardown it returns at once.
   private void awaitTeardownInProgress() {
-    if (state.get() != ConsumerState.CLOSING || consumerThread.get() == Thread.currentThread()) return;
+    final var current = Thread.currentThread();
+    if (state.get() != ConsumerState.CLOSING || consumerThread.get() == current || startingThread == current) return;
+    final var starting = startingThread != null;
+    final var budget = starting ? threadTerminationTimeout : waitForMessagesTimeout.plus(threadTerminationTimeout);
     try {
-      shutdownLatch.await(waitForMessagesTimeout.plus(threadTerminationTimeout).toMillis(), TimeUnit.MILLISECONDS);
+      if (shutdownLatch.await(budget.toMillis(), TimeUnit.MILLISECONDS)) return;
+      if (starting) LOGGER.log(
+        Level.WARNING,
+        "start() has not returned {0}ms after the consumer was closed; it releases the resources when it does",
+        budget.toMillis()
+      );
     } catch (final InterruptedException e) {
       Thread.currentThread().interrupt();
     }
@@ -992,23 +1055,23 @@ public class KPipeConsumer implements AutoCloseable {
     }
   }
 
+  /// Ends a poll or a wait the consumer thread is in, so that it sees a changed state at once.
+  private void wakePollLoop(final Thread thread) {
+    try {
+      if (kafkaConsumer != null) kafkaConsumer.wakeup();
+    } catch (final Exception e) {
+      LOGGER.log(Level.WARNING, "Error during wakeup", e);
+    }
+    if (thread != null) LockSupport.unpark(thread);
+  }
+
   /// Wakes the consumer thread and joins it within `threadTerminationTimeout`.
   ///
-  /// @return `true` if the thread terminated (or was never registered, which can happen if
-  ///     `close()` races with the tail of `start()` before `consumerThread.set(...)`); `false`
-  ///     if the join timed out and the thread is still alive — caller must NOT tear down
-  ///     resources in that case (use-after-close hazard).
+  /// @return `true` if the thread terminated; `false` if the join timed out and the thread is
+  ///     still alive — caller must NOT tear down resources in that case (use-after-close hazard).
   private boolean waitForConsumerThreadToJoin() {
-    if (kafkaConsumer != null) {
-      try {
-        kafkaConsumer.wakeup();
-      } catch (final Exception e) {
-        LOGGER.log(Level.WARNING, "Error during wakeup", e);
-      }
-    }
-
     final var thread = consumerThread.get();
-    if (thread != null) LockSupport.unpark(thread);
+    wakePollLoop(thread);
 
     if (thread != null && thread.isAlive()) {
       try {
@@ -1032,11 +1095,9 @@ public class KPipeConsumer implements AutoCloseable {
 
   /// Idempotent finalizer for path 2 of [#close]. On the normal path the consumer thread's own
   /// finally has already run [#releaseConstructedResources] (which closes `kafkaConsumer` and
-  /// removes the shutdown hook) + state=CLOSED + countDown; this is the safety net for the
-  /// `consumerThread.get() == null` race (close() called between the VT spawn and the
-  /// `consumerThread.set(...)` line in `start()`), where the VT may exit before either side has
-  /// finalized. CAS guards inside `releaseConstructedResources` and on the latch keep the
-  /// double-invoke safe.
+  /// removes the shutdown hook) + state=CLOSED + countDown; this is the safety net for a thread
+  /// whose finally did not get that far. CAS guards inside `releaseConstructedResources` and on
+  /// the latch keep the double-invoke safe.
   private void finalizeAfterThreadJoined() {
     releaseConstructedResources();
     state.set(ConsumerState.CLOSED);
@@ -1045,13 +1106,14 @@ public class KPipeConsumer implements AutoCloseable {
 
   /// Closes every resource the constructor created EXCEPT `kafkaConsumer`. Invoked from three
   /// paths, CAS-guarded so it runs exactly once: (1) the normal `close()` path after the
-  /// consumer thread joins; (2) the never-started fast path; (3) the consumer thread's own
+  /// consumer thread joins; (2) a consumer that never got a thread, because it was not started or
+  /// its start was abandoned; (3) the consumer thread's own
   /// finally when it self-terminates (uncaught throwable / interruption) without an external
   /// `close()` — in that case it sets state=CLOSED, which would make a later `close()` a no-op,
   /// so this is the only chance to release these resources.
   ///
   /// `kafkaConsumer` is excluded: on paths (1) and (3) the consumer thread's finally closes it,
-  /// and on path (2) the fast path closes it via [#closeKafkaConsumerQuietly]. Closing a
+  /// and on path (2) the caller closes it via [#closeKafkaConsumerQuietly]. Closing a
   /// KafkaConsumer from two threads would throw ConcurrentModificationException. Order matters —
   /// dispatcher → batch wrappers → offset manager → producer → metrics export — so batch
   /// buffers flush (marking their offsets) while the offset manager is still alive, and the
@@ -1123,8 +1185,8 @@ public class KPipeConsumer implements AutoCloseable {
     }
   }
 
-  /// Closes `kafkaConsumer`, swallowing+logging any error. Used only on the never-started fast
-  /// path, where the consumer thread (the normal owner of this close) never ran.
+  /// Closes `kafkaConsumer`, swallowing+logging any error. Used only when
+  /// the consumer thread, the normal owner of this close, never ran.
   private void closeKafkaConsumerQuietly() {
     if (kafkaConsumer == null) return;
     try {
