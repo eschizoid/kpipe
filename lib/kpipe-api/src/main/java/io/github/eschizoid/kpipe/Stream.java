@@ -145,7 +145,8 @@ public interface Stream<T> {
 
   /// Returns a new stream with the processing mode set. See [ProcessingMode] for semantics:
   ///
-  /// - `SEQUENTIAL`: one message at a time per partition, in offset order.
+  /// - `SEQUENTIAL`: one message at a time for the whole consumer, in offset order within
+  ///   each partition.
   /// - `PARALLEL` (default): virtual thread per record. No ordering guarantees.
   /// - `KEY_ORDERED`: per-key serial processing on a virtual thread per key, with a key cap
   ///   (default 10,000 keys; override with [#withKeyOrderedMaxKeys]). Records with the same

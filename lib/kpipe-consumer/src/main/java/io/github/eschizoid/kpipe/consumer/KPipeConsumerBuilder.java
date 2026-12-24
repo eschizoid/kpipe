@@ -243,7 +243,8 @@ public final class KPipeConsumerBuilder {
 
   /// Selects the processing mode. See [ProcessingMode] for semantics.
   ///
-  /// - `SEQUENTIAL`: one record at a time per partition, in offset order.
+  /// - `SEQUENTIAL`: one record at a time for the whole consumer, in offset order within
+  ///   each partition.
   /// - `PARALLEL` (default): virtual thread per record, no ordering.
   /// - `KEY_ORDERED`: per-key serial processing with a distinct-key cap (default 10,000, see
   ///   [#withKeyOrderedMaxKeys]).
