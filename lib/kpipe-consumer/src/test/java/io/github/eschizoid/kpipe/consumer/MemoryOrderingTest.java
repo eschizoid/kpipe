@@ -154,6 +154,9 @@ class MemoryOrderingTest {
         State::new,
         state -> state.health.tickBackpressure(),
         state -> {
+          // Takes the pause flag into this CPU's cache, so that the write that sets it is
+          // slow.
+          if (state.health.heldByBackpressure()) Thread.onSpinWait();
           for (int i = 0; i < state.delay; i++) state.inFlight.getOpaque();
           state.inFlight.decrementAndGet();
           state.woken = state.health.backpressureDrained();
