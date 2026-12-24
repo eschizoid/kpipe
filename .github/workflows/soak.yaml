@@ -33,8 +33,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Set up JDK
-        # Not GraalVM: its compiler can hand a virtual thread another thread's ScopedValue, which
-        # KPipe keeps the current record in, and it can crash the JVM. See oracle/graal#14501.
+        # Not GraalVM, where SoakHarness skips itself. See issue #469.
         uses: actions/setup-java@v6
         with:
           distribution: "temurin"

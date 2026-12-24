@@ -149,6 +149,14 @@ public final class SoakHarness {
   }
 
   public static void main(final String[] args) throws Exception {
+    if (runsOnGraalCompiler()) {
+      System.out.println(
+        "SKIPPED: the GraalVM compiler can give a virtual thread the ScopedValue of another one, so this run would " +
+          "report records as lost that were processed. Use another JDK or -XX:-UseJVMCICompiler. See " +
+          "https://github.com/oracle/graal/issues/14501"
+      );
+      return;
+    }
     final var config = Config.fromSystemProperties();
     System.out.println("Soak: " + config);
     var passed = false;
@@ -165,6 +173,16 @@ public final class SoakHarness {
     } finally {
       // Also ends whatever a failed run left behind.
       System.exit(passed ? 0 : 1);
+    }
+  }
+
+  /// Whether GraalVM's compiler compiles this JVM's code. Other JDKs do not have the option.
+  private static boolean runsOnGraalCompiler() {
+    try {
+      final var options = ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class);
+      return Boolean.parseBoolean(options.getVMOption("UseJVMCICompiler").getValue());
+    } catch (final IllegalArgumentException e) {
+      return false;
     }
   }
 
