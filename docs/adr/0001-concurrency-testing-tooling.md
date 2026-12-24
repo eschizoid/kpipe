@@ -96,7 +96,7 @@ The gap does create one hazard that must be engineered around: on an unsupported
   payload — and x86 does not reorder store-store, so that signature cannot be produced on the only platform CI has ever
   run. Its interesting outcome, `0, 7`, is marked ACCEPTABLE and manifests only off x86. A gate that cannot fail on the
   platform it runs on is the same silent no-op this ADR exists to guard against; retiring it removes a false signal
-  rather than a real one.
+  rather than a real one. `MemoryOrderingTest` has since taken its place, on an arm64 runner.
 - CI keeps a dedicated concurrency job, one Gradle task per module holding Fray tests. Measured on `ubuntu-latest`: **16
   ported classes across 4 modules, 18 explorations, 7,701 schedules, 5m45s** — against the 30-35 minute jcstress
   baseline for 21 classes. Roughly a 6x reduction with schedule coverage counted rather than hoped for.
@@ -198,11 +198,10 @@ produces the best failure output of the three, but it cannot read Java 25 class 
 
 1. **Fray publishes a `macos-x8664` agent, or this machine moves to Apple Silicon.** Local runs become first-class and
    the container wrapper can go.
-2. **Memory-model coverage is wanted for real.** The response is not to restore the jcstress suite, which could not
-   produce the outcome it was guarding on x86. It is to run `CasPublication` alone on a weakly-ordered runner, where its
-   forbidden signature can actually appear — GitHub offers arm64 hosted runners to public repositories, so this is one
-   small job rather than a campaign. Until that runs, the honest statement is that kpipe's publication discipline is
-   unverified against weak memory ordering, not that it is verified.
+2. **The memory-ordering tests stop being able to fail.** `MemoryOrderingTest` runs on an arm64 runner in the
+   `memory-ordering` CI job, against `OffsetLedger`, `ConsumerHealthController` and `KeyOrderedDispatcher`. One of its
+   tests hands data over without synchronization and has to see it out of order. If that test fails, the runner or the
+   harness no longer shows reordering, and the other tests prove nothing until it does.
 3. **Fray stops being maintained.** Re-run the probe against whatever the field offers then.
 
 ## Note on method

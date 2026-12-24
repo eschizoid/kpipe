@@ -18,6 +18,7 @@ import java.util.stream.IntStream;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 
 /// What one thread wrote is visible to the thread it hands work to, on a CPU that reorders memory
@@ -147,6 +148,7 @@ class MemoryOrderingTest {
   /// Records with the same key run one after the other, on different threads, so code that keeps
   /// something per key needs no synchronization of its own.
   @Test
+  @Timeout(value = 5, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   void aRecordSeesWhatTheOneBeforeItDidForItsKey() throws Exception {
     final var keys = 8;
     final var records = ROUNDS * STATES_PER_ROUND;
