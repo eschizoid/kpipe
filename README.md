@@ -289,6 +289,9 @@ make your side effects idempotent: at-least-once means your sink may see a recor
 ## Requirements
 
 - **Java 25+.** The runtime is built on virtual threads, scoped values, records and sealed types.
+- **Not GraalVM's compiler, for now.** [A bug in it](https://github.com/oracle/graal/issues/14501) can give an operator
+  or sink another record's key and headers. Run GraalVM with `-XX:-UseJVMCICompiler`, or use another JDK. KPipe logs a
+  warning when it starts on that compiler, and [#469](https://github.com/eschizoid/kpipe/issues/469) tracks the bug.
 - **kafka-clients 4.x**, managed by the BOM.
 - **Docker** only for the integration examples and benchmarks. The library and `kpipe-test` need none.
 

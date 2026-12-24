@@ -8,6 +8,7 @@ module io.github.eschizoid.kpipe.consumer {
   // transitive: KPipeConsumerBuilder.withTracer exposes Tracer in the public builder API.
   requires transitive io.github.eschizoid.kpipe.tracing;
   requires jdk.httpserver;
+  requires jdk.management;
   requires transitive kafka.clients;
 
   exports io.github.eschizoid.kpipe.consumer;
