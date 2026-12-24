@@ -6,6 +6,7 @@ import io.github.eschizoid.kpipe.consumer.KPipeConsumer;
 import io.github.eschizoid.kpipe.consumer.ProcessingMode;
 import io.github.eschizoid.kpipe.pipeline.MessageFormat;
 import io.github.eschizoid.kpipe.pipeline.Pipeline;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -18,6 +19,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
+import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -26,6 +28,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -36,135 +41,186 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 
-/// TRUE per-record latency harness — measures the **per-record latency distribution** (p50 / p95 /
-/// p99 / max), not the batch-amortized figures that [ParallelProcessingLatencyBenchmark] reports.
+/// Measures how long each single record takes, from the moment it should have been sent until its
+/// work is done. [ParallelProcessingLatencyBenchmark] times whole batches instead.
 ///
-/// ### Why this is not a JMH benchmark
+/// It is not a JMH benchmark because JMH samples the duration of a method call, and here one
+/// sample is a pair of timestamps per record. Every sample is kept and sorted once, so the
+/// percentiles are exact.
 ///
-/// JMH's `SampleTime` mode samples the duration of `@Benchmark` invocations. Our invocation is
-/// "drain N records", so dividing by `@OperationsPerInvocation(N)` yields whole-batch completion
-/// time amortized per record — a throughput number in latency clothing (see the methodological
-/// note in `results/2026-07-09/2026-07-09.md`). A per-record distribution needs one timestamp
-/// pair *per record*: stamp at produce, observe at the sink. JMH has no way to feed 20k
-/// externally-measured samples into its `SampleTime` histogram, so this harness measures and
-/// reports them itself:
-/// exact percentiles from full sample retention (every latency kept in a preallocated `long[]`,
-/// sorted once at the end — no histogram binning error, trivially affordable at these counts).
+/// **One run** measures every arm under every load. All share one broker. Each measurement has a
+/// JVM of its own, so none starts with code another one has compiled, and the order is random. A
+/// run gives one value per percentile, so error bars need several runs, best on several machines:
+/// the Latency workflow does ten and `benchmarks/summarize_latency.py` puts them together.
 ///
-/// ### What one arm run looks like
+/// **One measurement** creates a topic, starts the consumer and sends records at the load's rate,
+/// first to warm up and then to measure.
 ///
-/// 1. Fresh topic (8 partitions) on the shared Testcontainers broker.
-/// 2. Start the consumer arm (KPipe PARALLEL / KPipe KEY_ORDERED / Confluent PC UNORDERED / raw
-///    `KafkaConsumer` + virtual threads).
-/// 3. **Warmup phase**: produce `warmupRecords` at the paced rate; wait until the sink has seen
-///    them all. This absorbs group join, first-poll, and JIT warmth *outside* the measurement —
-///    without it, the first measured records would carry consumer-group-join backlog as fake
-///    latency.
-/// 4. **Measurement phase**: produce `measuredRecords` at the paced rate, each stamped with
-///    `System.nanoTime()`; the sink computes `now - stamp` *after* the simulated per-record work
-///    and records it.
-/// 5. Sort, report percentiles, append to the JSON result.
+/// - Records arrive at random moments, as independent senders would produce them. Evenly spaced
+///   records hardly ever wait for each other, which hides what the processing modes differ in.
+///   Arrivals and keys come from the run's seed, so every arm gets the same ones.
+/// - A record carries the time it should have been sent. When the producer falls behind, the delay
+///   counts as latency.
+/// - The producer and the consumer run in one JVM, because `System.nanoTime()` values of two JVMs
+///   cannot be compared.
+/// - The work is a wait, like a call to a database or a service. It uses no CPU.
+/// - An arm with more than a second of records still to process after the warm-up or at the end
+///   cannot keep up with the load. It has no percentiles, since they would describe how long the
+///   run was.
 ///
-/// ### Clock semantics — read before quoting numbers
-///
-/// * **Same-process `nanoTime` only.** `System.nanoTime()` values are comparable only within one
-///   JVM. Producer and every consumer arm run in *this* process (the broker in Docker is just a
-///   pipe), so `now - stamp` is valid. Do NOT split producer and consumer into separate processes
-///   and keep this scheme — cross-process `nanoTime` deltas are meaningless (each JVM has its own
-///   arbitrary origin) and wall-clock (`currentTimeMillis`) is NTP-steered and millisecond-coarse.
-/// * **The stamp is the *intended* send time, not the actual send time.** Records are paced at
-///   `ratePerSecond`; each record is stamped with its schedule slot. If the producer falls behind
-///   (buffer full, broker stall), later records carry older stamps and the delay shows up as
-///   latency — the standard coordinated-omission correction. Stamping the actual send time would
-///   silently excuse producer stalls from the distribution.
-/// * **The measured quantity is intended-produce → work-complete**: producer batching
-///   (`linger.ms=0` here), broker hop over Docker loopback, consumer poll, framework dispatch,
-///   and the simulated `workMicros` of per-record work. It is an end-to-end in-process figure —
-///   compare arms against each other, not against absolute production SLAs.
-/// * **Rate must stay below every arm's saturation throughput.** Above saturation the queue grows
-///   without bound and percentiles measure backlog depth, not the framework. The defaults
-///   (2,000 rec/s, 100 µs work) are far below every arm's measured throughput; if you raise
-///   `workMicros` or the rate, sanity-check against the throughput bench first.
-///
-/// ### Running
-///
-/// ```bash
-/// ./gradlew :benchmarks:perRecordLatency \
-///   -Platency.workMicros=100 \
-///   -Platency.ratePerSecond=2000 \
-///   -Platency.warmupRecords=5000 \
-///   -Platency.measuredRecords=20000 \
-///   -Platency.arms=kpipeParallel,kpipeKeyOrdered,confluentUnordered,rawVirtualThreads
-/// ```
-///
-/// All properties are optional; the values above are the defaults. Results print as a table and
-/// are written as JSON to `benchmarks/build/results/per-record-latency/results.json` (override
-/// with `-Platency.output=<path>`). Docker is required (Testcontainers broker).
+/// Run it with `./gradlew :benchmarks:perRecordLatency`. It needs Docker. These properties are
+/// optional: `-Platency.arms=<names of [Arm]>`, `-Platency.loads=<rate:workMicros:keys,...>`,
+/// `-Platency.warmupSeconds`, `-Platency.measuredSeconds`, `-Platency.seed` and
+/// `-Platency.output=<path>`.
 public final class PerRecordLatencyHarness {
 
-  /// Payload layout: `[0..7]` big-endian `nanoTime` stamp, `[8]` phase marker, rest zero padding
-  /// up to 50 bytes to match the throughput suite's payload size.
+  /// Matches the payload size of the throughput suite: the time stamp, the phase and padding.
   private static final int PAYLOAD_BYTES = 50;
 
   private static final byte PHASE_WARMUP = 0;
   private static final byte PHASE_MEASURED = 1;
 
-  /// Circuit-breaker for phase completion, over and above the paced production time itself.
-  private static final Duration PHASE_GRACE = Duration.ofMinutes(2);
+  /// How long a measurement may take beyond the time it sends records for.
+  private static final Duration GRACE = Duration.ofMinutes(2);
 
   private PerRecordLatencyHarness() {}
 
+  /// Without arguments it runs everything. With arguments it is one measurement.
   public static void main(final String[] args) throws Exception {
-    final var config = Config.fromSystemProperties();
-    System.out.println("Per-record latency harness — config: " + config);
-
-    final var backend = new ParallelProcessingBenchmarkInfrastructure.EmbeddedKafkaBackend();
-    backend.start();
-    try {
-      final var bootstrap = backend.getClientProperties().getProperty(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG);
-      final var results = new ArrayList<ArmResult>();
-      for (final var arm : config.arms) {
-        results.add(runArm(arm, bootstrap, config));
-      }
-      printTable(results);
-      writeJson(results, config);
-    } finally {
-      backend.close();
+    if (args.length > 0) {
+      Measurement.parse(args).run();
+      return;
     }
+    final var config = Config.fromSystemProperties();
+    System.out.println("Per-record latency: " + config);
+    final var results = new ArrayList<String>();
+    try (final var backend = new ParallelProcessingBenchmarkInfrastructure.EmbeddedKafkaBackend()) {
+      backend.start();
+      final var bootstrap = backend.getClientProperties().getProperty(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG);
+      for (final var measurement : config.measurements(bootstrap)) results.add(measurement.runInOwnJvm());
+    }
+    writeJson(results, config);
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // Arm orchestration
-  // ---------------------------------------------------------------------------------------------
-
-  private static ArmResult runArm(final Arm arm, final String bootstrap, final Config config) throws Exception {
-    final var topic = "latency-%s-%s".formatted(arm.name().toLowerCase(Locale.ROOT), UUID.randomUUID());
-    createTopic(bootstrap, topic);
-
-    final var recorder = new LatencyRecorder(config.measuredRecords);
-    final var workMicros = config.workMicros;
-    final Consumer<byte[]> sink = value -> {
-      ParallelProcessingBenchmarkInfrastructure.simulateWork(workMicros);
-      recorder.observe(value);
-    };
-
-    System.out.printf("[%s] starting consumer on %s%n", arm, topic);
-    try (final var ignored = startArm(arm, topic, bootstrap, sink)) {
-      final var producerProps = producerProps(bootstrap);
-      try (final var producer = new KafkaProducer<byte[], byte[]>(producerProps)) {
-        // Warmup: absorbs group join + first poll + JIT outside the measurement window.
-        producePaced(producer, topic, config.warmupRecords, config.ratePerSecond, PHASE_WARMUP);
-        awaitCount(arm + " warmup", recorder::warmupCount, config.warmupRecords, config.ratePerSecond);
-
-        // Measurement: every record stamped with its intended send time.
-        producePaced(producer, topic, config.measuredRecords, config.ratePerSecond, PHASE_MEASURED);
-        awaitCount(arm + " measurement", recorder::measuredCount, config.measuredRecords, config.ratePerSecond);
-      }
+  /// One arm under one load.
+  private record Measurement(
+    String bootstrap,
+    Arm arm,
+    Load load,
+    int warmupSeconds,
+    int measuredSeconds,
+    long seed,
+    Path output
+  ) {
+    static Measurement parse(final String[] args) {
+      return new Measurement(
+        args[0],
+        Arm.valueOf(args[1]),
+        Load.parse(args[2]),
+        Integer.parseInt(args[3]),
+        Integer.parseInt(args[4]),
+        Long.parseLong(args[5]),
+        Path.of(args[6])
+      );
     }
 
-    final var result = ArmResult.of(arm, recorder.sortedSamples());
-    System.out.printf("[%s] %s%n", arm, result.summaryLine());
-    return result;
+    /// Starts a JVM for this measurement and returns the JSON it wrote.
+    String runInOwnJvm() throws IOException, InterruptedException {
+      final var process = new ProcessBuilder(
+        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+        "-cp",
+        System.getProperty("java.class.path"),
+        PerRecordLatencyHarness.class.getName(),
+        bootstrap,
+        arm.name(),
+        load.toString(),
+        Integer.toString(warmupSeconds),
+        Integer.toString(measuredSeconds),
+        Long.toString(seed),
+        output.toString()
+      )
+        .inheritIO()
+        .start();
+      final var limit = Duration.ofSeconds(warmupSeconds + measuredSeconds).plus(GRACE.multipliedBy(2));
+      if (!process.waitFor(limit)) {
+        process.destroyForcibly();
+        throw new IllegalStateException("%s under %s did not end within %s".formatted(arm, load, limit));
+      }
+      if (process.exitValue() != 0) {
+        throw new IllegalStateException("%s under %s ended with %d".formatted(arm, load, process.exitValue()));
+      }
+      return Files.readString(output);
+    }
+
+    void run() throws Exception {
+      final var topic = "latency-" + UUID.randomUUID();
+      createTopic(bootstrap, topic);
+      final var warmupRecords = warmupSeconds * load.ratePerSecond();
+      final var measuredRecords = measuredSeconds * load.ratePerSecond();
+      final var recorder = new LatencyRecorder(measuredRecords);
+      final Consumer<byte[]> sink = value -> {
+        ParallelProcessingBenchmarkInfrastructure.simulateWork(load.workMicros());
+        recorder.observe(value);
+      };
+      final var random = new Random(seed);
+      final boolean keptUp;
+      try (
+        final var ignored = startArm(arm, topic, bootstrap, sink);
+        final var producer = new KafkaProducer<byte[], byte[]>(producerProps(bootstrap))
+      ) {
+        keptUp =
+          produce(producer, topic, warmupRecords, PHASE_WARMUP, random, recorder::warmupCount) &&
+          produce(producer, topic, measuredRecords, PHASE_MEASURED, random, recorder::measuredCount);
+      }
+      final var result = keptUp ? recorder.toJson() : "\"keptUp\": false";
+      final var json = "{\"arm\": \"%s\", \"ratePerSecond\": %d, \"workMicros\": %d, \"keys\": %d, %s}".formatted(
+        arm,
+        load.ratePerSecond(),
+        load.workMicros(),
+        load.keys(),
+        result
+      );
+      System.out.println(json);
+      Files.writeString(output, json);
+    }
+
+    /// Sends `count` records and waits until all are processed. Returns false, without waiting,
+    /// when more than a second of records is left after the last one was sent.
+    private boolean produce(
+      final KafkaProducer<byte[], byte[]> producer,
+      final String topic,
+      final int count,
+      final byte phase,
+      final Random random,
+      final IntSupplier processed
+    ) {
+      final var keys = IntStream.range(0, load.keys())
+        .mapToObj(key -> Integer.toString(key).getBytes(StandardCharsets.UTF_8))
+        .toArray(byte[][]::new);
+      final var meanGapNanos = (double) TimeUnit.SECONDS.toNanos(1) / load.ratePerSecond();
+      final var start = System.nanoTime();
+      var sinceStart = 0.0;
+      for (var i = 0; i < count; i++) {
+        sinceStart += meanGapNanos * random.nextExponential();
+        final var intended = start + (long) sinceStart;
+        for (var now = System.nanoTime(); now < intended; now = System.nanoTime()) LockSupport.parkNanos(
+          intended - now
+        );
+        final var payload = new byte[PAYLOAD_BYTES];
+        ByteBuffer.wrap(payload).putLong(intended).put(phase);
+        producer.send(new ProducerRecord<>(topic, keys[random.nextInt(keys.length)], payload));
+      }
+      producer.flush();
+      if (count - processed.getAsInt() > load.ratePerSecond()) return false;
+      final var deadline = System.nanoTime() + GRACE.toNanos();
+      while (processed.getAsInt() < count) {
+        if (System.nanoTime() >= deadline) throw new IllegalStateException(
+          "%s under %s processed %d of %d records".formatted(arm, load, processed.getAsInt(), count)
+        );
+        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+      }
+      return true;
+    }
   }
 
   private static AutoCloseable startArm(
@@ -174,6 +230,7 @@ public final class PerRecordLatencyHarness {
     final Consumer<byte[]> sink
   ) {
     return switch (arm) {
+      case kpipeSequential -> startKpipe(topic, bootstrap, ProcessingMode.SEQUENTIAL, sink);
       case kpipeParallel -> startKpipe(topic, bootstrap, ProcessingMode.PARALLEL, sink);
       case kpipeKeyOrdered -> startKpipe(topic, bootstrap, ProcessingMode.KEY_ORDERED, sink);
       case confluentUnordered -> startConfluent(topic, bootstrap, sink);
@@ -242,61 +299,6 @@ public final class PerRecordLatencyHarness {
     };
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // Paced production
-  // ---------------------------------------------------------------------------------------------
-
-  /// Produces `count` records at `ratePerSecond`, each stamped with its **intended** send slot
-  /// (`start + i * interval`, in `nanoTime` terms). Stamping the schedule slot rather than the
-  /// actual send time is the coordinated-omission correction: producer stalls surface as latency
-  /// instead of being silently excused.
-  private static void producePaced(
-    final KafkaProducer<byte[], byte[]> producer,
-    final String topic,
-    final int count,
-    final int ratePerSecond,
-    final byte phase
-  ) {
-    final var keys = new byte[ParallelProcessingBenchmarkInfrastructure.KEY_CARDINALITY][];
-    for (int k = 0; k < keys.length; k++) keys[k] = Integer.toString(k).getBytes(StandardCharsets.UTF_8);
-    final var intervalNanos = TimeUnit.SECONDS.toNanos(1) / ratePerSecond;
-    final var start = System.nanoTime();
-    for (int i = 0; i < count; i++) {
-      final var intended = start + i * intervalNanos;
-      var now = System.nanoTime();
-      while (now < intended) {
-        LockSupport.parkNanos(intended - now);
-        now = System.nanoTime();
-      }
-      final var payload = new byte[PAYLOAD_BYTES];
-      ByteBuffer.wrap(payload).putLong(intended).put(phase);
-      producer.send(new ProducerRecord<>(topic, keys[i % keys.length], payload));
-    }
-    producer.flush();
-  }
-
-  private static void awaitCount(
-    final String what,
-    final IntSupplier counter,
-    final int expected,
-    final int ratePerSecond
-  ) {
-    final var pacedNanos = (TimeUnit.SECONDS.toNanos(1) * expected) / ratePerSecond;
-    final var deadline = System.nanoTime() + pacedNanos + PHASE_GRACE.toNanos();
-    while (counter.getAsInt() < expected) {
-      if (System.nanoTime() >= deadline) {
-        throw new IllegalStateException(
-          "%s timed out waiting for %d records; observed=%d".formatted(what, expected, counter.getAsInt())
-        );
-      }
-      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
-    }
-  }
-
-  // ---------------------------------------------------------------------------------------------
-  // Kafka plumbing
-  // ---------------------------------------------------------------------------------------------
-
   private static void createTopic(final String bootstrap, final String topic) {
     final var props = new Properties();
     props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
@@ -325,10 +327,7 @@ public final class PerRecordLatencyHarness {
     return props;
   }
 
-  /// Latency-producer props. Unlike the throughput seed (linger=10ms, big batches), this producer
-  /// must not batch-delay records: `linger.ms=0` so producer batching doesn't dominate the very
-  /// distribution being measured. Idempotence stays off per the seed-producer note (we don't need
-  /// exactly-once for a bench, and the test broker's PID-epoch resets flood the log otherwise).
+  /// `linger.ms=0`, so that the producer does not hold records back to fill a batch.
   private static Properties producerProps(final String bootstrap) {
     final var props = new Properties();
     props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
@@ -340,16 +339,8 @@ public final class PerRecordLatencyHarness {
     return props;
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // Recording + reporting
-  // ---------------------------------------------------------------------------------------------
-
-  /// Concurrent per-record latency recorder with full sample retention. Sinks may call [#observe]
-  /// from many virtual/platform threads: each measured sample reserves a slot via
-  /// `getAndIncrement`, writes it, then publishes via a second atomic increment — the reader
-  /// spins on `measuredCount()` reaching the target, and that acquire pairs with the writer's
-  /// release, making every slot write visible before [#sortedSamples] runs. Redeliveries beyond
-  /// the target (at-least-once) are dropped at the bounds check.
+  /// Keeps the latency of every measured record. Sinks call [#observe] from many threads: each
+  /// takes a slot, writes it and then counts it, so whoever reads the full count sees every slot.
   private static final class LatencyRecorder {
 
     private final long[] samples;
@@ -365,8 +356,7 @@ public final class PerRecordLatencyHarness {
       final var now = System.nanoTime();
       final var buffer = ByteBuffer.wrap(payload);
       final var stamp = buffer.getLong();
-      final var phase = buffer.get();
-      if (phase == PHASE_WARMUP) {
+      if (buffer.get() == PHASE_WARMUP) {
         warmupSeen.incrementAndGet();
         return;
       }
@@ -384,129 +374,126 @@ public final class PerRecordLatencyHarness {
       return published.get();
     }
 
-    long[] sortedSamples() {
-      final var snapshot = Arrays.copyOf(samples, Math.min(published.get(), samples.length));
-      Arrays.sort(snapshot);
-      return snapshot;
+    /// The medians of the two halves show whether the consumer was still getting faster.
+    String toJson() {
+      final var half = samples.length / 2;
+      final var firstHalf = sorted(Arrays.copyOfRange(samples, 0, half));
+      final var secondHalf = sorted(Arrays.copyOfRange(samples, half, samples.length));
+      final var all = sorted(samples.clone());
+      return String.format(
+        Locale.ROOT,
+        "\"keptUp\": true, \"samples\": %d, \"mean\": %.0f, \"p50\": %d, \"p95\": %d, \"p99\": %d, " +
+          "\"p999\": %d, \"max\": %d, \"p50FirstHalf\": %d, \"p50SecondHalf\": %d",
+        all.length,
+        Arrays.stream(all).average().orElseThrow(),
+        percentile(all, 0.50),
+        percentile(all, 0.95),
+        percentile(all, 0.99),
+        percentile(all, 0.999),
+        all[all.length - 1],
+        percentile(firstHalf, 0.50),
+        percentile(secondHalf, 0.50)
+      );
+    }
+
+    private static long[] sorted(final long[] values) {
+      Arrays.sort(values);
+      return values;
+    }
+
+    /// The nearest-rank percentile.
+    private static long percentile(final long[] sorted, final double quantile) {
+      return sorted[Math.max(0, (int) Math.ceil(quantile * sorted.length) - 1)];
     }
   }
 
   private enum Arm {
+    kpipeSequential,
     kpipeParallel,
     kpipeKeyOrdered,
     confluentUnordered,
     rawVirtualThreads,
   }
 
-  private record ArmResult(Arm arm, int samples, long p50, long p95, long p99, long max) {
-    static ArmResult of(final Arm arm, final long[] sorted) {
-      return new ArmResult(
-        arm,
-        sorted.length,
-        percentile(sorted, 0.50),
-        percentile(sorted, 0.95),
-        percentile(sorted, 0.99),
-        sorted[sorted.length - 1]
-      );
+  /// How many records arrive each second, how long each one's work takes and how many keys share
+  /// them.
+  private record Load(int ratePerSecond, int workMicros, int keys) {
+    static Load parse(final String text) {
+      final var parts = text.split(":");
+      if (parts.length != 3) throw new IllegalArgumentException("a load is rate:workMicros:keys, not " + text);
+      return new Load(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
     }
 
-    /// Nearest-rank percentile on a sorted array of nanos.
-    private static long percentile(final long[] sorted, final double quantile) {
-      final var rank = (int) Math.ceil(quantile * sorted.length);
-      return sorted[Math.max(0, rank - 1)];
-    }
-
-    String summaryLine() {
-      return "samples=%d p50=%s p95=%s p99=%s max=%s".formatted(
-        samples,
-        micros(p50),
-        micros(p95),
-        micros(p99),
-        micros(max)
-      );
-    }
-
-    private static String micros(final long nanos) {
-      return String.format(Locale.ROOT, "%.1fµs", nanos / 1_000.0);
+    @Override
+    public String toString() {
+      return "%d:%d:%d".formatted(ratePerSecond, workMicros, keys);
     }
   }
 
-  private static void printTable(final List<ArmResult> results) {
-    System.out.println();
-    System.out.printf("%-22s %10s %12s %12s %12s %12s%n", "arm", "samples", "p50(µs)", "p95(µs)", "p99(µs)", "max(µs)");
-    for (final var r : results) {
-      System.out.printf(
-        Locale.ROOT,
-        "%-22s %10d %12.1f %12.1f %12.1f %12.1f%n",
-        r.arm(),
-        r.samples(),
-        r.p50() / 1_000.0,
-        r.p95() / 1_000.0,
-        r.p99() / 1_000.0,
-        r.max() / 1_000.0
+  private static void writeJson(final List<String> results, final Config config) throws IOException {
+    final var json = """
+      {
+        "harness": "PerRecordLatencyHarness",
+        "timestamp": "%s",
+        "jdk": "%s",
+        "cpus": %d,
+        "warmupSeconds": %d,
+        "measuredSeconds": %d,
+        "seed": %d,
+        "latencyUnit": "nanoseconds",
+        "results": [
+      %s
+        ]
+      }
+      """.formatted(
+        Instant.now(),
+        System.getProperty("java.vm.version"),
+        Runtime.getRuntime().availableProcessors(),
+        config.warmupSeconds(),
+        config.measuredSeconds(),
+        config.seed(),
+        results.stream().map("    "::concat).collect(Collectors.joining(",\n"))
       );
-    }
+    Files.createDirectories(config.output().toAbsolutePath().getParent());
+    Files.writeString(config.output(), json);
+    System.out.println("JSON written to " + config.output().toAbsolutePath());
   }
 
-  private static void writeJson(final List<ArmResult> results, final Config config) throws Exception {
-    final var out = Path.of(System.getProperty("latency.output", "build/results/per-record-latency/results.json"));
-    Files.createDirectories(out.toAbsolutePath().getParent());
-    final var json = new StringBuilder();
-    json.append("{\n");
-    json.append("  \"harness\": \"PerRecordLatencyHarness\",\n");
-    json.append("  \"timestamp\": \"").append(Instant.now()).append("\",\n");
-    json
-      .append("  \"config\": {\"workMicros\": ")
-      .append(config.workMicros)
-      .append(", \"ratePerSecond\": ")
-      .append(config.ratePerSecond)
-      .append(", \"warmupRecords\": ")
-      .append(config.warmupRecords)
-      .append(", \"measuredRecords\": ")
-      .append(config.measuredRecords)
-      .append("},\n");
-    json.append("  \"latencyUnit\": \"nanoseconds\",\n");
-    json.append("  \"results\": [\n");
-    for (int i = 0; i < results.size(); i++) {
-      final var r = results.get(i);
-      json
-        .append("    {\"arm\": \"")
-        .append(r.arm())
-        .append("\", \"samples\": ")
-        .append(r.samples())
-        .append(", \"p50\": ")
-        .append(r.p50())
-        .append(", \"p95\": ")
-        .append(r.p95())
-        .append(", \"p99\": ")
-        .append(r.p99())
-        .append(", \"max\": ")
-        .append(r.max())
-        .append(i < results.size() - 1 ? "},\n" : "}\n");
-    }
-    json.append("  ]\n}\n");
-    Files.writeString(out, json.toString());
-    System.out.println("\nJSON written to " + out.toAbsolutePath());
-  }
-
-  private record Config(List<Arm> arms, int workMicros, int ratePerSecond, int warmupRecords, int measuredRecords) {
+  private record Config(
+    List<Arm> arms,
+    List<Load> loads,
+    int warmupSeconds,
+    int measuredSeconds,
+    long seed,
+    Path output
+  ) {
     static Config fromSystemProperties() {
-      final var armsCsv = System.getProperty(
-        "latency.arms",
-        "kpipeParallel,kpipeKeyOrdered,confluentUnordered,rawVirtualThreads"
-      );
-      final var arms = Arrays.stream(armsCsv.split(","))
-        .map(String::trim)
-        .filter(s -> !s.isEmpty())
-        .map(Arm::valueOf)
-        .toList();
       return new Config(
-        arms,
-        Integer.getInteger("latency.workMicros", 100),
-        Integer.getInteger("latency.ratePerSecond", 2_000),
-        Integer.getInteger("latency.warmupRecords", 5_000),
-        Integer.getInteger("latency.measuredRecords", 20_000)
+        list("latency.arms", "kpipeSequential,kpipeParallel,kpipeKeyOrdered,rawVirtualThreads")
+          .map(Arm::valueOf)
+          .toList(),
+        list("latency.loads", "500:0:1000,500:1000:1000,500:10000:1000,500:10000:10").map(Load::parse).toList(),
+        Integer.parseInt(System.getProperty("latency.warmupSeconds", "60")),
+        Integer.parseInt(System.getProperty("latency.measuredSeconds", "60")),
+        Long.parseLong(System.getProperty("latency.seed", "1")),
+        Path.of(System.getProperty("latency.output", "build/results/per-record-latency/results.json"))
       );
+    }
+
+    private static Stream<String> list(final String property, final String fallback) {
+      return Arrays.stream(System.getProperty(property, fallback).split(",")).map(String::trim);
+    }
+
+    List<Measurement> measurements(final String bootstrap) throws IOException {
+      final var result = Files.createTempFile("latency", ".json");
+      final var measurements = loads
+        .stream()
+        .flatMap(load ->
+          arms.stream().map(arm -> new Measurement(bootstrap, arm, load, warmupSeconds, measuredSeconds, seed, result))
+        )
+        .collect(Collectors.toCollection(ArrayList::new));
+      Collections.shuffle(measurements, new Random(seed));
+      return measurements;
     }
   }
 }
