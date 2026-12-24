@@ -3,12 +3,15 @@ package io.github.eschizoid.kpipe.benchmarks;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import io.atleon.core.AcknowledgementQueueMode;
+import io.atleon.core.Alo;
 import io.atleon.core.AloFlux;
+import io.atleon.core.ComposedAlo;
 import io.atleon.kafka.KafkaReceiver;
 import io.atleon.kafka.KafkaReceiverOptions;
 import io.atleon.kafka.KafkaReceiverRecord;
 import io.github.eschizoid.kpipe.consumer.BackpressureController;
 import io.github.eschizoid.kpipe.consumer.KPipeConsumer;
+import io.github.eschizoid.kpipe.consumer.KafkaOffsetManager;
 import io.github.eschizoid.kpipe.consumer.OffsetManager;
 import io.github.eschizoid.kpipe.consumer.ProcessingMode;
 import io.github.eschizoid.kpipe.pipeline.MessageFormat;
@@ -29,7 +32,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.apache.kafka.clients.consumer.CloseOptions;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
@@ -64,7 +69,11 @@ import reactor.core.scheduler.Schedulers;
 /// built before the run. Joining a group, fetching and parsing records are not measured, so a
 /// change to the loop shows up larger here than it does against a broker.
 ///
-/// The `NoTracking` arms run KPipe with an [OffsetManager] that does nothing. The difference from
+/// A record counts as finished when its offset is marked as processed, so the marking is measured.
+/// In Atleon that is the record's acknowledgement. The raw arm has no offsets to mark, so its
+/// records finish with their work.
+///
+/// The `NoTracking` arms run KPipe with an [OffsetManager] that only counts. The difference from
 /// the arm with the same mode is what tracking offsets costs.
 ///
 /// The score is the time of one run in milliseconds, so divide it by `records` for the time per
@@ -82,6 +91,12 @@ public class ConsumerLoopBenchmark {
 
   private static final String TOPIC = "loop-topic";
   private static final int MAX_POLL_RECORDS = 500;
+
+  /// How many records of one partition arrive before the next partition's turn. A real consumer
+  /// drains one fetched partition at a time, and a fetch holds up to 1 MB of each, which is about
+  /// this many records of this size.
+  private static final int RECORDS_PER_FETCH = 15_000;
+
   private static final long MAX_WAIT_NANOS = TimeUnit.MINUTES.toNanos(2);
 
   @Benchmark
@@ -119,9 +134,9 @@ public class ConsumerLoopBenchmark {
     context.run();
   }
 
-  /// The records every arm reads. Keys, partitions and payload size follow the broker-backed
-  /// suite. Each batch holds records of one partition and the partitions follow one another, as
-  /// they do when a consumer drains a backlog it has already fetched.
+  /// The records every arm reads, with as many keys and partitions as the broker-backed suite. A
+  /// key always goes to the same partition. Each batch holds records of one partition, in the
+  /// order a consumer drains a backlog.
   @State(Scope.Benchmark)
   public static class Workload {
 
@@ -151,17 +166,22 @@ public class ConsumerLoopBenchmark {
         target.add(new ConsumerRecord<>(TOPIC, partition, target.size(), keys[key], value));
       }
 
-      partitions = new HashSet<>();
+      partitions = IntStream.range(0, byPartition.size())
+        .mapToObj(p -> new TopicPartition(TOPIC, p))
+        .collect(Collectors.toUnmodifiableSet());
       batches = new ArrayList<>();
-      for (var p = 0; p < byPartition.size(); p++) {
-        final var topicPartition = new TopicPartition(TOPIC, p);
-        partitions.add(topicPartition);
-        final var all = byPartition.get(p);
-        for (var from = 0; from < all.size(); from += MAX_POLL_RECORDS) {
-          final var batch = List.copyOf(all.subList(from, Math.min(all.size(), from + MAX_POLL_RECORDS)));
-          final var next = new OffsetAndMetadata(batch.getLast().offset() + 1);
-          batches.add(new ConsumerRecords<>(Map.of(topicPartition, batch), Map.of(topicPartition, next)));
-        }
+      for (var fetched = 0; fetched < byPartition.getFirst().size(); fetched += RECORDS_PER_FETCH) {
+        for (final var all : byPartition) addBatches(all, fetched, Math.min(all.size(), fetched + RECORDS_PER_FETCH));
+      }
+    }
+
+    private void addBatches(final List<ConsumerRecord<byte[], byte[]>> all, final int first, final int end) {
+      for (var from = first; from < end; from += MAX_POLL_RECORDS) {
+        final var batch = List.copyOf(all.subList(from, Math.min(end, from + MAX_POLL_RECORDS)));
+        final var last = batch.getLast();
+        final var partition = new TopicPartition(TOPIC, last.partition());
+        final var next = new OffsetAndMetadata(last.offset() + 1);
+        batches.add(new ConsumerRecords<>(Map.of(partition, batch), Map.of(partition, next)));
       }
     }
 
@@ -172,7 +192,8 @@ public class ConsumerLoopBenchmark {
 
   /// Hands out the batches in order. With nothing to return, because every record is out or the
   /// partitions are paused, `poll` blocks until its timeout or a wakeup, like a real consumer.
-  /// Pausing any partition holds back all of them, which matches how every arm here pauses.
+  /// Pausing any partition holds back all of them, which matches how every arm here pauses. The lag
+  /// is always 0.
   private static final class StubConsumer extends MockConsumer<byte[], byte[]> {
 
     private final List<ConsumerRecords<byte[], byte[]>> batches;
@@ -260,7 +281,17 @@ public class ConsumerLoopBenchmark {
 
     @Override
     public OptionalLong currentLag(final TopicPartition partition) {
-      return OptionalLong.empty();
+      return OptionalLong.of(0);
+    }
+
+    @Override
+    public Map<TopicPartition, Long> endOffsets(final Collection<TopicPartition> of, final Duration timeout) {
+      return of.stream().collect(Collectors.toMap(Function.identity(), _ -> 0L));
+    }
+
+    @Override
+    public long position(final TopicPartition partition, final Duration timeout) {
+      return 0;
     }
 
     @Override
@@ -293,13 +324,13 @@ public class ConsumerLoopBenchmark {
   /// measured.
   public abstract static class Arm {
 
-    private AtomicInteger processed;
+    private AtomicInteger finished;
     private int records;
     private int workMicros;
 
     @Setup(Level.Invocation)
     public void setup(final Workload workload) {
-      processed = new AtomicInteger();
+      finished = new AtomicInteger();
       records = workload.records;
       workMicros = workload.workMicros;
       prepare(workload.newConsumer());
@@ -312,17 +343,20 @@ public class ConsumerLoopBenchmark {
     final void run() {
       start();
       final var deadline = System.nanoTime() + MAX_WAIT_NANOS;
-      while (processed.get() < records) {
+      while (finished.get() < records) {
         if (System.nanoTime() >= deadline) {
-          throw new IllegalStateException("timed out: processed %d of %d".formatted(processed.get(), records));
+          throw new IllegalStateException("timed out: finished %d of %d".formatted(finished.get(), records));
         }
         Thread.onSpinWait();
       }
     }
 
-    final void process() {
+    final void work() {
       ParallelProcessingBenchmarkInfrastructure.simulateWork(workMicros);
-      processed.incrementAndGet();
+    }
+
+    final void finish() {
+      finished.incrementAndGet();
     }
 
     final int records() {
@@ -357,7 +391,7 @@ public class ConsumerLoopBenchmark {
       stub = stubConsumer;
       final var pipeline = Pipeline.from(MessageFormat.bytes())
         .pipe(value -> {
-          process();
+          work();
           return value;
         })
         .build();
@@ -367,7 +401,16 @@ public class ConsumerLoopBenchmark {
         .withTopic(TOPIC)
         .withPipeline(pipeline)
         .withProcessingMode(mode);
-      consumer = (tracking ? builder : builder.withOffsetManager(new NoTracking())).build();
+      consumer = builder
+        .withOffsetManagerProvider(kafkaConsumer ->
+          tracking
+            ? new Tracking(
+                KafkaOffsetManager.builder(kafkaConsumer).withCommitExecutor(builder.getCommitExecutor()).build(),
+                this::finish
+              )
+            : new NoTracking(this::finish)
+        )
+        .build();
     }
 
     @Override
@@ -386,8 +429,41 @@ public class ConsumerLoopBenchmark {
     }
   }
 
-  private static final class NoTracking implements OffsetManager {
+  /// The default offset manager, reporting each record once it is marked.
+  private record Tracking(OffsetManager delegate, Runnable marked) implements OffsetManager {
+    @Override
+    public void start() {
+      delegate.start();
+    }
 
+    @Override
+    public void trackOffset(final ConsumerRecord<byte[], byte[]> record) {
+      delegate.trackOffset(record);
+    }
+
+    @Override
+    public void markOffsetProcessed(final ConsumerRecord<byte[], byte[]> record) {
+      delegate.markOffsetProcessed(record);
+      marked.run();
+    }
+
+    @Override
+    public ConsumerRebalanceListener createRebalanceListener() {
+      return delegate.createRebalanceListener();
+    }
+
+    @Override
+    public void signalClosing() {
+      delegate.signalClosing();
+    }
+
+    @Override
+    public void close() {
+      delegate.close();
+    }
+  }
+
+  private record NoTracking(Runnable marked) implements OffsetManager {
     @Override
     public void start() {}
 
@@ -395,7 +471,9 @@ public class ConsumerLoopBenchmark {
     public void trackOffset(final ConsumerRecord<byte[], byte[]> record) {}
 
     @Override
-    public void markOffsetProcessed(final ConsumerRecord<byte[], byte[]> record) {}
+    public void markOffsetProcessed(final ConsumerRecord<byte[], byte[]> record) {
+      marked.run();
+    }
 
     @Override
     public void close() {}
@@ -460,9 +538,21 @@ public class ConsumerLoopBenchmark {
     void start() {
       subscription = KafkaReceiver.create(options)
         .receiveManual(List.of(TOPIC))
-        .as(AloFlux.wrapper(KafkaReceiverRecord::toAloConsumerRecord))
+        .as(AloFlux.wrapper(this::toAlo))
         .transform(records -> consume(records, scheduler))
         .subscribe();
+    }
+
+    /// `toAloConsumerRecord`, reporting each record once it is acknowledged.
+    private Alo<ConsumerRecord<byte[], byte[]>> toAlo(final KafkaReceiverRecord<byte[], byte[]> record) {
+      return new ComposedAlo<>(
+        record.consumerRecord(),
+        () -> {
+          record.acknowledge();
+          finish();
+        },
+        record::nacknowledge
+      );
     }
 
     abstract AloFlux<Void> consume(AloFlux<ConsumerRecord<byte[], byte[]>> records, Scheduler workers);
@@ -482,7 +572,7 @@ public class ConsumerLoopBenchmark {
 
     @Override
     AloFlux<Void> consume(final AloFlux<ConsumerRecord<byte[], byte[]>> records, final Scheduler workers) {
-      return records.flatMap(_ -> Mono.<Void>fromRunnable(this::process).subscribeOn(workers), Integer.MAX_VALUE);
+      return records.flatMap(_ -> Mono.<Void>fromRunnable(this::work).subscribeOn(workers), Integer.MAX_VALUE);
     }
   }
 
@@ -494,7 +584,7 @@ public class ConsumerLoopBenchmark {
       return records
         .groupByWithAutoComplete(record -> ByteBuffer.wrap(record.key()), Integer.MAX_VALUE)
         .innerPublishOn(workers)
-        .innerConsume(_ -> process())
+        .innerConsume(_ -> work())
         .flatMapAlo();
     }
   }
@@ -522,7 +612,12 @@ public class ConsumerLoopBenchmark {
         .daemon()
         .start(() -> {
           while (running.get()) {
-            for (final var _ : consumer.poll(Duration.ofMillis(100))) executor.submit(this::process);
+            for (final var _ : consumer.poll(Duration.ofMillis(100))) {
+              executor.submit(() -> {
+                work();
+                finish();
+              });
+            }
           }
         });
     }

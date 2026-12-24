@@ -604,7 +604,7 @@ public final class ParallelProcessingBenchmarkInfrastructure {
       processedCount = new AtomicInteger(0);
       workMicros = params.workMicros;
       options = newOptionsBuilder(kafkaContext.consumerProps("atleon-group")).build();
-      // The last invocation's consumer is closed, so forget it before asking for a new one.
+      // The current value belongs to the last invocation, so clear it before asking for a new one.
       kafkaConsumer = null;
       kafkaConsumer = options.createConsumer();
       subscription = null;

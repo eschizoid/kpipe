@@ -36,7 +36,7 @@ on:
         required: false
         default: ""
       workMicros:
-        description: "Override the workMicros @Param of ParallelProcessing and ConsumerLoop (CSV). Empty = full sweep (overnight; will overflow CI). Use '0,100,1000' for a CI-sized competitive capture."
+        description: "Override the workMicros @Param of ParallelProcessing and ConsumerLoop (CSV). Empty = each benchmark's own values; for ParallelProcessing that is the full sweep (overnight; will overflow CI). Use '0,100,1000' for a CI-sized competitive capture."
         required: false
         default: ""
   schedule:
