@@ -11,7 +11,7 @@ on:
         description: "How long each mode runs, 5 to 330"
         default: "330"
       sabotage:
-        description: "Break one thing on purpose, to see the run fail: none, heap, threads or commit"
+        description: "Break one thing on purpose, to see the run fail: none, heap, threads, commit or dead-letters"
         default: "none"
   schedule:
     # Saturdays 02:00 UTC.
