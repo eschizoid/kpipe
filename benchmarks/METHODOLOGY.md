@@ -274,7 +274,7 @@ Reading the numbers:
 - The work is a wait, like a call to a database. Work that uses the CPU behaves differently once the cores are busy.
 - The last column compares an arm with the raw consumer in the same run, so differences between machines cancel out.
 - The line below the tables says how the median changed from the first to the second half of a measurement. A large
-  change means that the warm-up was too short.
+  change means that the warm-up was too short, or that an arm is slightly too slow for the load and falls behind.
 
 ## Which capture is the reference
 
