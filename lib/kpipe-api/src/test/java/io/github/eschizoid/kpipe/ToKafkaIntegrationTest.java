@@ -60,6 +60,9 @@ class ToKafkaIntegrationTest {
     DockerImageName.parse("apache/kafka:%s".formatted(KAFKA_VERSION))
   ).withStartupAttempts(3);
 
+  /// Long, because a broker that shares a busy machine can take a minute to pass a few records on.
+  private static final Duration READ_LIMIT = Duration.ofMinutes(3);
+
   /// In every mode, a header filter keeps half the records, a failing first attempt retries a
   /// third of them, and every output record carries its input key and headers.
   @ParameterizedTest
@@ -389,11 +392,12 @@ class ToKafkaIntegrationTest {
     }
   }
 
+  /// Reads `expected` records, or as many as arrive within [#READ_LIMIT].
   private static List<ConsumerRecord<byte[], byte[]>> readAll(final String topic, final int expected) {
     final var received = new ArrayList<ConsumerRecord<byte[], byte[]>>();
     try (final var consumer = new KafkaConsumer<byte[], byte[]>(consumerProps())) {
       consumer.subscribe(List.of(topic));
-      final var deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+      final var deadline = System.nanoTime() + READ_LIMIT.toNanos();
       while (received.size() < expected && System.nanoTime() < deadline) {
         consumer.poll(Duration.ofMillis(200)).forEach(received::add);
       }

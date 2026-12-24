@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
@@ -19,7 +20,7 @@ import org.apache.kafka.common.TopicPartition;
 /// still-pending offset if any (you must not advance past an in-flight record), otherwise
 /// highest-processed + 1 (Kafka's next-offset semantics), otherwise nothing. It lived inline in
 /// three places (commit prep, per-partition reporting, rebalance revoke) before this type pulled it
-/// into one function ([#frontierOf]).
+/// into one function ([Reading#frontier]).
 ///
 /// **Ownership boundary.** The ledger owns everything keyed by partition. It knows nothing about
 /// the consumer lifecycle (start/stop/close), the commit I/O (the [CommitExecutor] seam), or
@@ -27,10 +28,12 @@ import org.apache.kafka.common.TopicPartition;
 /// into [#partitionState]. The ledger's only role in a commit is being read: [#committableOffsets]
 /// is the executor's offsets supplier.
 ///
-/// **Concurrency.** The maps are [ConcurrentHashMap]; every read-modify-write on a per-partition
-/// value stays inside a bucket-locked `compute` / `computeIfPresent` so it is atomic against the
-/// remove-if-empty path. [PendingOffsetSet] is monitor-synchronized, so the diagnostic reads
-/// ([#frontier], [#partitionState]) that run outside the bucket lock stay safe.
+/// **Concurrency.** The pending window and the highest-processed mark of a partition are one state.
+/// Both are read and changed only under the partition's bucket lock in [#pendingOffsets], inside a
+/// `compute` or `computeIfPresent`. Read one after the other without it, they can give a frontier
+/// past a record that is still being processed: the window is read empty, two records are tracked,
+/// the later one finishes, and its mark is read. An [OffsetStore] commit reads them on a thread of
+/// its own, so nothing else keeps that from happening.
 final class OffsetLedger {
 
   /// Per-partition pending offsets: a sorted primitive-`long` window ([PendingOffsetSet]) rather
@@ -74,9 +77,9 @@ final class OffsetLedger {
   /// Only an offset that is still pending counts. A record can finish after its partition was
   /// revoked and its state dropped; marking it then must not recreate the partition, or the next
   /// commit would write an offset for a partition another member now owns, past records this member
-  /// never finished. The highest-processed mark is written only inside the pending window's bucket
-  /// lock while that window exists, and [#removePartitions] drops the window before the mark, so a
-  /// mark that races the removal either lands first and is dropped with it, or finds no window.
+  /// never finished. The highest-processed mark is written only while the window exists, and
+  /// [#removePartitions] drops both at once, so a mark that races the removal either lands first
+  /// and is dropped with it, or finds no window.
   ///
   /// @param topic     the record's topic
   /// @param partition the record's partition
@@ -96,9 +99,35 @@ final class OffsetLedger {
   /// @param partition the partition to compute the frontier for
   /// @return the offset that would next be committed, or empty if nothing is tracked
   OptionalLong frontier(final TopicPartition partition) {
-    final var pending = pendingOffsets.get(partition);
-    final var lowestPending = pending != null ? pending.firstOrNull() : null;
-    return frontierOf(lowestPending, highestProcessedOffsets.get(partition));
+    return read(partition).frontier();
+  }
+
+  /// One partition's pending window and highest-processed mark at one moment.
+  ///
+  /// @param lowestPending    the lowest offset still being processed, or `null` if none is
+  /// @param highestPending   the highest offset still being processed, or `null` if none is
+  /// @param pendingCount     how many offsets are still being processed
+  /// @param highestProcessed the highest processed offset, or `null` if none was processed
+  private record Reading(Long lowestPending, Long highestPending, int pendingCount, Long highestProcessed) {
+    /// The commit-frontier rule; see [OffsetLedger#frontier].
+    OptionalLong frontier() {
+      if (lowestPending != null) return OptionalLong.of(lowestPending);
+      return highestProcessed != null ? OptionalLong.of(highestProcessed + 1) : OptionalLong.empty();
+    }
+  }
+
+  private Reading read(final TopicPartition partition) {
+    final var reading = new AtomicReference<Reading>();
+    pendingOffsets.compute(partition, (_, pending) -> {
+      final var highestProcessed = highestProcessedOffsets.get(partition);
+      reading.setPlain(
+        pending == null
+          ? new Reading(null, null, 0, highestProcessed)
+          : new Reading(pending.firstOrNull(), pending.lastOrNull(), pending.size(), highestProcessed)
+      );
+      return pending;
+    });
+    return reading.getPlain();
   }
 
   /// Frontiers for every tracked partition, ready to hand to `commitSync`. Computed at call time
@@ -125,62 +154,41 @@ final class OffsetLedger {
   /// @param partitions the partitions to forget
   void removePartitions(final Collection<TopicPartition> partitions) {
     partitions.forEach(partition -> {
-      // Pending first: markProcessed writes the highest-processed mark only while the pending
-      // window exists, so removing the window first means no mark can land after the cleanup.
-      pendingOffsets.remove(partition);
-      highestProcessedOffsets.remove(partition);
+      // markProcessed writes the mark only while the pending window exists, so
+      // no mark can land after this.
+      pendingOffsets.compute(partition, (_, _) -> {
+        highestProcessedOffsets.remove(partition);
+        return null;
+      });
       evictCachedTopicPartition(partition);
     });
   }
 
-  /// A typed snapshot of one partition's offset-tracking state. Reads the pending window once so
-  /// the frontier and the pending-window fields come from a single consistent snapshot.
+  /// A typed snapshot of one partition's offset-tracking state, all of it from one moment.
   ///
   /// @param partition     the partition to snapshot
   /// @param lifecycleState the offset manager's lifecycle state
   /// @return the partition's offset-tracking state
   PartitionState partitionState(final TopicPartition partition, final OffsetState lifecycleState) {
-    final var pending = pendingOffsets.get(partition);
-    final var highestProcessed = highestProcessedOffsets.get(partition);
-    final var lowestPending = pending != null ? pending.firstOrNull() : null;
-
-    final var nextOffsetToCommit = frontierOf(lowestPending, highestProcessed).orElse(-1L);
-
-    var lowestPendingOffset = OptionalLong.empty();
-    var highestPendingOffset = OptionalLong.empty();
-    if (pending != null && lowestPending != null) {
-      lowestPendingOffset = OptionalLong.of(lowestPending);
-      final var highestPending = pending.lastOrNull();
-      if (highestPending != null) highestPendingOffset = OptionalLong.of(highestPending);
-    }
-
+    final var reading = read(partition);
     return new PartitionState(
-      nextOffsetToCommit,
-      highestProcessed != null ? highestProcessed : -1L,
+      reading.frontier().orElse(-1L),
+      reading.highestProcessed() != null ? reading.highestProcessed() : -1L,
       lifecycleState,
-      pending != null ? pending.size() : 0,
-      lowestPendingOffset,
-      highestPendingOffset
+      reading.pendingCount(),
+      optional(reading.lowestPending()),
+      optional(reading.highestPending())
     );
+  }
+
+  private static OptionalLong optional(final Long offset) {
+    return offset != null ? OptionalLong.of(offset) : OptionalLong.empty();
   }
 
   /// Drops all tracked state. Called from [KafkaOffsetManager#close].
   void clear() {
-    pendingOffsets.clear();
-    highestProcessedOffsets.clear();
+    removePartitions(trackedPartitions());
     topicPartitionCache.clear();
-  }
-
-  /// The commit-frontier rule as a pure function of a partition's two facts, so the single-read
-  /// callers ([#frontier], [#partitionState]) share one definition of the rule without either
-  /// re-reading the maps.
-  ///
-  /// @param lowestPending   the lowest in-flight offset, or `null` if none pending
-  /// @param highestProcessed the highest processed offset, or `null` if none processed
-  /// @return the offset that would next be committed, or empty if neither is present
-  private static OptionalLong frontierOf(final Long lowestPending, final Long highestProcessed) {
-    if (lowestPending != null) return OptionalLong.of(lowestPending);
-    return highestProcessed != null ? OptionalLong.of(highestProcessed + 1) : OptionalLong.empty();
   }
 
   /// Distinct partitions with either pending or processed state.
