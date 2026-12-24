@@ -2,7 +2,6 @@ package io.github.eschizoid.kpipe.consumer;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-import com.sun.management.HotSpotDiagnosticMXBean;
 import com.sun.management.UnixOperatingSystemMXBean;
 import io.github.eschizoid.kpipe.pipeline.MessageFormat;
 import io.github.eschizoid.kpipe.pipeline.Pipeline;
@@ -27,6 +26,7 @@ import java.util.concurrent.locks.LockSupport;
 import java.util.function.ToDoubleFunction;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import jdk.jfr.consumer.RecordingStream;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.OffsetSpec;
@@ -167,6 +167,7 @@ public final class SoakHarness {
   private final LongAdder produced = new LongAdder();
   private final LongAdder processed = new LongAdder();
   private final LongAdder commits = new LongAdder();
+  private final LongAdder virtualThreads = new LongAdder();
   private final AtomicInteger visits = new AtomicInteger();
   private long deadLettersRead;
   private volatile boolean secondMember;
@@ -220,6 +221,7 @@ public final class SoakHarness {
     final var producer = background("soak-producer", this::produce);
     final long missing;
     try (
+      final var _ = countVirtualThreads();
       final var consumer = consumer();
       final var csv = Files.newBufferedWriter(config.out().resolve("samples.csv"))
     ) {
@@ -439,21 +441,20 @@ public final class SoakHarness {
     if (commits.sum() == 0) problems.add("no commit was checked");
   }
 
-  private Sample sample(final KPipeConsumer consumer, final long started) throws IOException {
+  private Sample sample(final KPipeConsumer consumer, final long started) {
     final var before = secondMember;
     final var visitsBefore = visits.get();
     final var metrics = consumer.metrics();
     System.gc();
     final var heapMb = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed() / (1024.0 * 1024.0);
     final var threads = ManagementFactory.getThreadMXBean().getThreadCount();
-    final var virtualThreads = virtualThreads();
     final var files = ManagementFactory.getPlatformMXBean(UnixOperatingSystemMXBean.class).getOpenFileDescriptorCount();
     return new Sample(
       TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started),
       before || secondMember || visitsBefore != visits.get(),
       heapMb,
       threads,
-      virtualThreads,
+      virtualThreads.sum(),
       files,
       consumer.topKeyQueueDepths(Integer.MAX_VALUE).size(),
       metrics.inFlight(),
@@ -461,16 +462,18 @@ public final class SoakHarness {
     );
   }
 
-  private long virtualThreads() throws IOException {
-    final var dump = config.out().toAbsolutePath().resolve("threads.txt");
-    Files.deleteIfExists(dump);
-    ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class).dumpThreads(
-      dump.toString(),
-      HotSpotDiagnosticMXBean.ThreadDumpFormat.TEXT_PLAIN
-    );
-    try (final var lines = Files.lines(dump)) {
-      return lines.filter(line -> line.startsWith("#") && line.contains(" virtual")).count();
-    }
+  /// Keeps count of the virtual threads that are alive. A thread dump would list them, but taking
+  /// one on JDK 25 while virtual threads start and end can crash the JVM (JDK-8364343).
+  private RecordingStream countVirtualThreads() {
+    final var events = new RecordingStream();
+    events.setOrdered(false);
+    events.setMaxAge(Duration.ofMinutes(1));
+    events.enable("jdk.VirtualThreadStart").withoutStackTrace();
+    events.enable("jdk.VirtualThreadEnd").withoutStackTrace();
+    events.onEvent("jdk.VirtualThreadStart", _ -> virtualThreads.increment());
+    events.onEvent("jdk.VirtualThreadEnd", _ -> virtualThreads.decrement());
+    events.startAsync();
+    return events;
   }
 
   /// Waits until each record the broker has was processed or is in the dead-letter topic.
