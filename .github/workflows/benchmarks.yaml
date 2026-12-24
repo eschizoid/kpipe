@@ -18,7 +18,7 @@ on:
       includes:
         description: "JMH include regex (benchmark class names). Empty = all benchmarks."
         required: false
-        default: "JsonPipeline|AvroPipeline|OffsetManagerBoxing|KeyOrderedDispatch|BatchSinkLatency"
+        default: "JsonPipeline|AvroPipeline|OffsetManagerBoxing|KeyOrderedDispatch|BatchSinkLatency|ConsumerLoop"
       iterations:
         description: "Measurement iterations per benchmark"
         required: false
@@ -36,7 +36,7 @@ on:
         required: false
         default: ""
       workMicros:
-        description: "Override ParallelProcessing workMicros @Param (CSV). Empty = full sweep (overnight; will overflow CI). Use '0,100,1000' for a CI-sized competitive capture."
+        description: "Override the workMicros @Param of ParallelProcessing and ConsumerLoop (CSV). Empty = full sweep (overnight; will overflow CI). Use '0,100,1000' for a CI-sized competitive capture."
         required: false
         default: ""
   schedule:
@@ -78,7 +78,7 @@ jobs:
         id: params
         run: |
           if [ "${{ github.event_name }}" = "schedule" ]; then
-            echo "includes=JsonPipeline|AvroPipeline|OffsetManagerBoxing|KeyOrderedDispatch|BatchSinkLatency" >> "$GITHUB_OUTPUT"
+            echo "includes=JsonPipeline|AvroPipeline|OffsetManagerBoxing|KeyOrderedDispatch|BatchSinkLatency|ConsumerLoop" >> "$GITHUB_OUTPUT"
             echo "iterations=2" >> "$GITHUB_OUTPUT"
             echo "warmup=1" >> "$GITHUB_OUTPUT"
             echo "fork=1" >> "$GITHUB_OUTPUT"

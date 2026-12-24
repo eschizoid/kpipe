@@ -92,6 +92,11 @@ jmh {
     benchmarkParameters.put("workMicros", objects.listProperty<String>().value(values))
   }
 
+  // The `records` @Param of ConsumerLoopBenchmark. Empty = the benchmark's own default.
+  csvProp("jmh.records")?.let { values ->
+    benchmarkParameters.put("records", objects.listProperty<String>().value(values))
+  }
+
   val jmhResultFormat = stringProp("jmh.resultFormat", "TEXT")
   val jmhTmpDir =
     layout.buildDirectory
