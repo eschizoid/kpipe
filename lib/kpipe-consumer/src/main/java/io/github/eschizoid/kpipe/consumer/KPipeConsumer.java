@@ -10,6 +10,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import org.apache.kafka.clients.consumer.*;
@@ -85,6 +86,10 @@ public class KPipeConsumer implements AutoCloseable {
   private final Set<String> topics;
   private final Duration pollTimeout;
   private final AtomicReference<Thread> consumerThread = new AtomicReference<>();
+  /// Held by [#start] from its state change until the consumer thread runs, and by [#close] for its
+  /// own state change. A close therefore finds a consumer that has not started or one that has a
+  /// thread to stop, never one in between, whose remaining parts nobody would stop.
+  private final ReentrantLock startOrClose = new ReentrantLock();
   private final Duration waitForMessagesTimeout;
   private final Duration threadTerminationTimeout;
   private final OffsetManager offsetManager;
@@ -567,14 +572,31 @@ public class KPipeConsumer implements AutoCloseable {
   }
 
   /// Starts the consumer thread and begins consuming messages from the configured topic. The
-  /// consumer will poll for records and process them asynchronously in virtual threads.
+  /// consumer will poll for records and process them asynchronously in virtual threads. Starting a
+  /// consumer that already runs does nothing.
   ///
-  /// @throws IllegalStateException if the consumer has already been started or was previously
-  ///     closed
+  /// When starting fails, the consumer closes and the failure is thrown. It cannot be started
+  /// again.
+  ///
+  /// @throws IllegalStateException if the consumer was closed
   public void start() {
-    if (state.get() == ConsumerState.CLOSED) throw new IllegalStateException("Cannot restart a closed consumer");
-    if (!state.compareAndSet(ConsumerState.CREATED, ConsumerState.RUNNING)) return;
+    startOrClose.lock();
+    try {
+      if (state.get() == ConsumerState.CLOSED) throw new IllegalStateException("Cannot restart a closed consumer");
+      if (!state.compareAndSet(ConsumerState.CREATED, ConsumerState.RUNNING)) return;
+      startParts();
+    } catch (final Throwable e) {
+      // Without a consumer thread nothing else would close what was started so far.
+      if (consumerThread.get() == null && state.compareAndSet(ConsumerState.RUNNING, ConsumerState.CLOSED)) {
+        closeWithoutThread();
+      }
+      throw e;
+    } finally {
+      startOrClose.unlock();
+    }
+  }
 
+  private void startParts() {
     exporter.start(metricsSource());
 
     if (offsetManager != null) offsetManager.start();
@@ -584,8 +606,8 @@ public class KPipeConsumer implements AutoCloseable {
     final var threadLabel = topics.size() == 1 ? topics.iterator().next() : "topics-%d".formatted(topics.size());
     final var thread = Thread.ofVirtual()
       .name("kafka-consumer-%s-%s".formatted(threadLabel, UUID.randomUUID().toString().substring(0, 8)))
-      .uncaughtExceptionHandler((t, e) -> LOGGER.log(Level.ERROR, "Uncaught exception in thread {0}", t.getName(), e))
-      .start(() -> {
+      .uncaughtExceptionHandler((t, e) -> LOGGER.log(Level.ERROR, "Uncaught exception in thread " + t.getName(), e))
+      .unstarted(() -> {
         try {
           while (isRunning()) {
             processCommands();
@@ -660,6 +682,7 @@ public class KPipeConsumer implements AutoCloseable {
         }
       });
 
+    thread.start();
     consumerThread.set(thread);
     startMetricsLogThread();
     LOGGER.log(Level.INFO, "Consumer started for topics {0}", topics);
@@ -908,7 +931,7 @@ public class KPipeConsumer implements AutoCloseable {
   /// Three terminal paths converge on the same final state (`CLOSED`, latch released, all
   /// resources freed):
   ///
-  /// 1. **Never-started fast path.** CREATED → CLOSED via [#closeNeverStarted]: release every
+  /// 1. **Never-started fast path.** CREATED → CLOSED via [#closeWithoutThread]: release every
   ///    constructor-created resource, close the Kafka consumer directly, count down the latch.
   /// 2. **Normal shutdown.** Transition to CLOSING, then [#initiateShutdown] (signal the offset
   ///    manager, stop the metrics log thread, queue Close, signal dispatcher, drain in-flight),
@@ -927,7 +950,8 @@ public class KPipeConsumer implements AutoCloseable {
   /// [#releaseConstructedResources] so resources are freed exactly once regardless of which
   /// path runs first.
   ///
-  /// A `close()` that finds a shutdown already under way waits for it to finish. Call it from
+  /// A `close()` during [#start] waits until the start is done. One that finds a shutdown already
+  /// under way waits for it to finish. Call it from
   /// outside the pipeline: called from a record, sink or callback thread, it waits for a teardown
   /// that is itself waiting for that thread, until the drain and thread-termination budgets run
   /// out.
@@ -935,11 +959,20 @@ public class KPipeConsumer implements AutoCloseable {
   /// Idempotent — calling it multiple times has no additional effect.
   @Override
   public void close() {
-    if (state.compareAndSet(ConsumerState.CREATED, ConsumerState.CLOSED)) {
-      closeNeverStarted();
+    final boolean neverStarted;
+    final boolean closing;
+    startOrClose.lock();
+    try {
+      neverStarted = state.compareAndSet(ConsumerState.CREATED, ConsumerState.CLOSED);
+      closing = !neverStarted && transitionToClosing();
+    } finally {
+      startOrClose.unlock();
+    }
+    if (neverStarted) {
+      closeWithoutThread();
       return;
     }
-    if (!transitionToClosing()) {
+    if (!closing) {
       awaitTeardownInProgress();
       return;
     }
@@ -962,10 +995,10 @@ public class KPipeConsumer implements AutoCloseable {
     }
   }
 
-  /// Path 1 of [#close]: the consumer was built but never started, so the consumer thread that
-  /// normally closes `kafkaConsumer` in its finally never ran. Release every constructor-created
-  /// resource, close the Kafka consumer directly, and unblock [#awaitShutdown] callers.
-  private void closeNeverStarted() {
+  /// Path 1 of [#close], and the end of a [#start] that failed: the consumer thread that normally
+  /// closes `kafkaConsumer` in its finally never ran. Release every resource, close the Kafka
+  /// consumer directly, and unblock [#awaitShutdown] callers.
+  private void closeWithoutThread() {
     releaseConstructedResources();
     closeKafkaConsumerQuietly();
     shutdownLatch.countDown();
@@ -994,10 +1027,8 @@ public class KPipeConsumer implements AutoCloseable {
 
   /// Wakes the consumer thread and joins it within `threadTerminationTimeout`.
   ///
-  /// @return `true` if the thread terminated (or was never registered, which can happen if
-  ///     `close()` races with the tail of `start()` before `consumerThread.set(...)`); `false`
-  ///     if the join timed out and the thread is still alive — caller must NOT tear down
-  ///     resources in that case (use-after-close hazard).
+  /// @return `true` if the thread terminated; `false` if the join timed out and the thread is
+  ///     still alive — caller must NOT tear down resources in that case (use-after-close hazard).
   private boolean waitForConsumerThreadToJoin() {
     if (kafkaConsumer != null) {
       try {
@@ -1032,11 +1063,9 @@ public class KPipeConsumer implements AutoCloseable {
 
   /// Idempotent finalizer for path 2 of [#close]. On the normal path the consumer thread's own
   /// finally has already run [#releaseConstructedResources] (which closes `kafkaConsumer` and
-  /// removes the shutdown hook) + state=CLOSED + countDown; this is the safety net for the
-  /// `consumerThread.get() == null` race (close() called between the VT spawn and the
-  /// `consumerThread.set(...)` line in `start()`), where the VT may exit before either side has
-  /// finalized. CAS guards inside `releaseConstructedResources` and on the latch keep the
-  /// double-invoke safe.
+  /// removes the shutdown hook) + state=CLOSED + countDown; this is the safety net for a thread
+  /// whose finally did not get that far. CAS guards inside `releaseConstructedResources` and on
+  /// the latch keep the double-invoke safe.
   private void finalizeAfterThreadJoined() {
     releaseConstructedResources();
     state.set(ConsumerState.CLOSED);
