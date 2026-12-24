@@ -169,7 +169,7 @@ final class RecordProcessor {
       ) {
         attemptFailed(record, cause, retries, span);
         span.recordException(cause);
-        LOGGER.log(Level.WARNING, () -> "Batch failure for record at offset " + record.offset(), cause);
+        LOGGER.log(Level.WARNING, () -> "Batch failure for " + position(record), cause);
         // The DLQ record and anything the error handler produces continue this record's trace;
         // the span is current while they run, as it is on the per-record path.
         try (var _ = span.activate()) {
@@ -231,12 +231,7 @@ final class RecordProcessor {
     if (batchWrapper != null) return tryEnqueueBatchRecord(record, batchWrapper, span);
     final var pipeline = pipelines.get(record.topic());
     if (pipeline == null) {
-      LOGGER.log(
-        Level.WARNING,
-        "No pipeline registered for topic {0}; dropping record at offset {1}",
-        record.topic(),
-        record.offset()
-      );
+      LOGGER.log(Level.WARNING, "No pipeline registered for its topic; dropping {0}", position(record));
       markOffsetProcessed(record);
       return Outcome.UNROUTED;
     }
@@ -267,13 +262,7 @@ final class RecordProcessor {
     for (int attempt = 0; attempt <= maxRetries; attempt++) {
       if (attempt > 0) {
         counters.topic(record.topic()).retries.increment();
-        LOGGER.log(
-          Level.DEBUG,
-          "Retrying message at offset {0} (attempt {1} of {2})",
-          record.offset(),
-          attempt,
-          maxRetries
-        );
+        LOGGER.log(Level.DEBUG, "Retrying {0} (attempt {1} of {2})", position(record), attempt, maxRetries);
         try {
           Thread.sleep(retryBackoff.toMillis());
         } catch (final InterruptedException ie) {
@@ -398,7 +387,7 @@ final class RecordProcessor {
       // Letting anything else escape would fail a record that was already processed. A manager
       // can also throw a checked exception it does not declare.
       if (UncaughtErrorException.isJvmFailure(e)) throw e;
-      LOGGER.log(Level.ERROR, "OffsetManager.markOffsetProcessed threw at offset " + record.offset(), e);
+      LOGGER.log(Level.ERROR, "OffsetManager.markOffsetProcessed threw for " + position(record), e);
     }
   }
 
@@ -421,7 +410,7 @@ final class RecordProcessor {
       });
     } catch (final Throwable ex) {
       if (UncaughtErrorException.isJvmFailure(ex)) throw ex;
-      LOGGER.log(Level.WARNING, () -> "Attempt observer threw at offset " + record.offset(), ex);
+      LOGGER.log(Level.WARNING, () -> "Attempt observer threw for " + position(record), ex);
     }
   }
 
@@ -434,13 +423,7 @@ final class RecordProcessor {
     span.recordException(e);
     LOGGER.log(
       Level.WARNING,
-      () ->
-        "Failed to process %s-%d@%d after %d attempt(s)".formatted(
-          record.topic(),
-          record.partition(),
-          record.offset(),
-          retryCount + 1
-        ),
+      () -> "Failed to process %s after %d attempt(s)".formatted(position(record), retryCount + 1),
       e
     );
     failTerminally(record, e, retryCount, span);
@@ -476,8 +459,8 @@ final class RecordProcessor {
       if (UncaughtErrorException.isJvmFailure(ex)) throw ex;
       LOGGER.log(
         Level.ERROR,
-        "Error handler threw while handling failure at offset {0}: {1}",
-        record.offset(),
+        "Error handler threw while handling the failure of {0}: {1}",
+        position(record),
         ex.getMessage(),
         ex
       );
@@ -510,8 +493,8 @@ final class RecordProcessor {
     LOGGER.log(
       Level.ERROR,
       () ->
-        "DLQ delivery failed for record at offset " +
-        record.offset() +
+        "DLQ delivery failed for " +
+        position(record) +
         "; offset NOT committed, record will be reprocessed on restart/rebalance"
     );
     return false;
@@ -541,11 +524,13 @@ final class RecordProcessor {
       errorHandler.accept(new KPipeConsumer.ProcessingError(record, e, 0));
     } catch (final Throwable ex) {
       if (UncaughtErrorException.isJvmFailure(ex)) throw ex;
-      LOGGER.log(
-        Level.ERROR,
-        () -> "Error handler threw while handling rejected task at offset " + record.offset(),
-        ex
-      );
+      LOGGER.log(Level.ERROR, () -> "Error handler threw while handling the rejected " + position(record), ex);
     }
+  }
+
+  /// Where a record is, for a log line: `topic-partition@offset`, with the offset as Kafka's tools
+  /// take it. Every line about one record uses it, because an offset alone does not find a record.
+  static String position(final ConsumerRecord<?, ?> record) {
+    return record.topic() + "-" + record.partition() + "@" + record.offset();
   }
 }

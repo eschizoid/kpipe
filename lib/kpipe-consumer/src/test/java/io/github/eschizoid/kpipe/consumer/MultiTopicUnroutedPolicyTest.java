@@ -214,13 +214,13 @@ class MultiTopicUnroutedPolicyTest {
       // The routed topic kept flowing — the unrouted drop did not poison the shared consumer.
       assertEquals(1, routedProcessed.get(), "routed topic must continue processing alongside an unrouted topic");
 
-      // A WARNING naming the unrouted topic was logged; the dropped record's offset is mentioned.
+      // A WARNING says where the dropped record is.
       final var dropWarn = captured
         .stream()
         .filter(r -> r.getMessage() != null && r.getMessage().contains("No pipeline registered"))
         .filter(r -> {
           final var params = r.getParameters();
-          return params != null && params.length >= 1 && UNROUTED_TOPIC.equals(params[0]);
+          return params != null && params.length >= 1 && (UNROUTED_TOPIC + "-0@0").equals(params[0]);
         })
         .findFirst()
         .orElse(null);

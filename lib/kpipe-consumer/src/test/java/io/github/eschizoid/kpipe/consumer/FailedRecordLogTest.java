@@ -2,7 +2,10 @@ package io.github.eschizoid.kpipe.consumer;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.eschizoid.kpipe.sink.BatchPolicy;
+import io.github.eschizoid.kpipe.sink.BatchSink;
 import java.time.Duration;
 import java.util.List;
 import java.util.Properties;
@@ -15,8 +18,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/// Each log line about a failed record names its topic, partition and offset, with the offset as
-/// Kafka's tools take it. Without a dead-letter topic nothing else says where the record is.
+/// Each log line about a failed record says where it is, as `topic-partition@offset`. Without a
+/// dead-letter topic nothing else does.
 class FailedRecordLogTest {
 
   private final List<String> lines = new CopyOnWriteArrayList<>();
@@ -24,7 +27,7 @@ class FailedRecordLogTest {
   private final Handler handler = new Handler() {
     @Override
     public void publish(final LogRecord record) {
-      if (record.getMessage().contains("ailed")) lines.add(record.getMessage());
+      if (record.getMessage().contains("ail")) lines.add(record.getMessage());
     }
 
     @Override
@@ -72,5 +75,32 @@ class FailedRecordLogTest {
       ),
       lines
     );
+  }
+
+  /// A custom error handler replaces the default line, so the batch route's own line has to do.
+  @Test
+  void aRecordThatFailedInABatchCanBeFoundAgain() {
+    final var props = new Properties();
+    props.put("bootstrap.servers", "localhost:9092");
+    props.put("group.id", "failures");
+    props.put("value.deserializer", "org.apache.kafka.common.serialization.ByteArrayDeserializer");
+    try (
+      final var consumer = KPipeConsumer.builder()
+        .withProperties(props)
+        .withBatchPipeline(
+          "orders",
+          TestPipelines.identity(),
+          BatchSink.ofVoid(_ -> {
+            throw new IllegalStateException("boom");
+          }),
+          BatchPolicy.ofSize(1)
+        )
+        .withErrorHandler(_ -> {})
+        .build()
+    ) {
+      consumer.processRecord(new ConsumerRecord<>("orders", 3, 1_234_567L, "k".getBytes(UTF_8), "v".getBytes(UTF_8)));
+    }
+
+    assertTrue(lines.contains("Batch failure for orders-3@1234567"), () -> "lines: " + lines);
   }
 }

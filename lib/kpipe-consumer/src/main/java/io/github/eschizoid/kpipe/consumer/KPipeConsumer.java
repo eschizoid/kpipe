@@ -714,7 +714,7 @@ public class KPipeConsumer implements AutoCloseable {
     } catch (final Throwable e) {
       // Anything escaping here, an undeclared checked exception included, would end the poll loop.
       if (UncaughtErrorException.isJvmFailure(e)) throw e;
-      LOGGER.log(Level.ERROR, "OffsetManager.trackOffset threw at offset " + record.offset(), e);
+      LOGGER.log(Level.ERROR, "OffsetManager.trackOffset threw for " + RecordProcessor.position(record), e);
     }
   }
 

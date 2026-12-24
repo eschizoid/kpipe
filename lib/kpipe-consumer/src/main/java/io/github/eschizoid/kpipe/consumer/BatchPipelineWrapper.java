@@ -501,10 +501,8 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
           if (callbackEx instanceof InterruptedException) Thread.currentThread().interrupt();
           LOGGER.log(
             Level.ERROR,
-            "Batch outcome callback threw for offset " +
-              record.offset() +
-              " on topic " +
-              topic +
+            "Batch outcome callback threw for " +
+              RecordProcessor.position(record) +
               "; continuing with the remaining records (offset stays unmarked, record will be reprocessed)",
             callbackEx
           );
@@ -563,10 +561,8 @@ final class BatchPipelineWrapper<T> implements AutoCloseable {
           if (callbackEx instanceof InterruptedException) Thread.currentThread().interrupt();
           LOGGER.log(
             Level.ERROR,
-            "Batch failure callback threw for offset " +
-              entry.record().offset() +
-              " on topic " +
-              topic +
+            "Batch failure callback threw for " +
+              RecordProcessor.position(entry.record()) +
               "; continuing with the remaining records",
             callbackEx
           );

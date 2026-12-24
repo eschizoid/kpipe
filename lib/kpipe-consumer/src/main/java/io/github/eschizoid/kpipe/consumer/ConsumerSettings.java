@@ -82,10 +82,8 @@ public final class ConsumerSettings {
   /// read it from again.
   private static final KPipeConsumer.ErrorHandler LOG_FAILURE = e ->
     FAILURE_LOG.log(Level.WARNING, () ->
-      "Record failed for good: %s-%d@%d after %d retries: %s".formatted(
-        e.record().topic(),
-        e.record().partition(),
-        e.record().offset(),
+      "Record failed for good: %s after %d retries: %s".formatted(
+        RecordProcessor.position(e.record()),
         e.retryCount(),
         e.exception().getMessage()
       )
