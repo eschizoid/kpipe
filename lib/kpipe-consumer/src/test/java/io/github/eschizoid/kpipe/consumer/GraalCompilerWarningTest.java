@@ -1,6 +1,7 @@
 package io.github.eschizoid.kpipe.consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -58,6 +59,12 @@ class GraalCompilerWarningTest {
     GraalCompilerWarning.logOnce(new AtomicBoolean(), () -> false);
 
     assertEquals(List.of(), logged);
+  }
+
+  @Test
+  void anOptionThisJvmDoesNotHaveIsNotOn() {
+    assertFalse(GraalCompilerWarning.isOn("NoJvmHasThisOption"));
+    assertTrue(GraalCompilerWarning.isOn("UseCompressedClassPointers"));
   }
 
   /// GraalVM names its compiler interface in the version and compiles with it unless told not to,

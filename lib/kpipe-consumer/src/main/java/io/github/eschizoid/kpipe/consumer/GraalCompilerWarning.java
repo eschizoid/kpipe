@@ -34,12 +34,17 @@ final class GraalCompilerWarning {
     );
   }
 
-  /// Whether GraalVM's compiler compiles this JVM's code. A JVM without the option, or without
-  /// HotSpot's management classes, does not use it.
+  /// Whether GraalVM's compiler compiles this JVM's code.
   static boolean compilesWithGraal() {
+    return isOn("UseJVMCICompiler");
+  }
+
+  /// Whether this JVM has `option` and it is on. Other JDKs do not have GraalVM's, and some do not
+  /// have HotSpot's management classes at all.
+  static boolean isOn(final String option) {
     try {
       final var options = ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class);
-      return Boolean.parseBoolean(options.getVMOption("UseJVMCICompiler").getValue());
+      return Boolean.parseBoolean(options.getVMOption(option).getValue());
     } catch (final RuntimeException | LinkageError e) {
       return false;
     }
