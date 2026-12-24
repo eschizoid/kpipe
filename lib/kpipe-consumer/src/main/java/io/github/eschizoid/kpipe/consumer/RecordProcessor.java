@@ -434,7 +434,13 @@ final class RecordProcessor {
     span.recordException(e);
     LOGGER.log(
       Level.WARNING,
-      () -> "Failed to process message at offset " + record.offset() + " after " + (retryCount + 1) + " attempt(s)",
+      () ->
+        "Failed to process %s-%d@%d after %d attempt(s)".formatted(
+          record.topic(),
+          record.partition(),
+          record.offset(),
+          retryCount + 1
+        ),
       e
     );
     failTerminally(record, e, retryCount, span);
