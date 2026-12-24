@@ -153,7 +153,7 @@ public final class SoakHarness {
   /// A figure that has to stay flat, and how much its median may move.
   private record Limit(String name, ToDoubleFunction<Sample> figure, double allowedGrowth) {}
 
-  private static final double ALLOWED_HEAP_MB = 3;
+  private static final double ALLOWED_HEAP_MB = 1.5;
   private static final List<Limit> LIMITS = List.of(
     new Limit("heap after GC, MB", Sample::heapMb, ALLOWED_HEAP_MB),
     new Limit("platform threads", Sample::threads, 3),
@@ -600,7 +600,7 @@ public final class SoakHarness {
         final var flat = last - first <= limit.allowedGrowth();
         if (!flat) problems.add(limit.name() + " kept growing");
         lines.add(
-          "| %s | %.1f | %.1f | %.1f | %.0f | %s |".formatted(
+          "| %s | %.1f | %.1f | %.1f | %.1f | %s |".formatted(
             limit.name(),
             first,
             last,
