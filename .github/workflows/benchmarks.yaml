@@ -65,7 +65,7 @@ jobs:
       - name: Set up JDK
         uses: actions/setup-java@v6
         with:
-          distribution: "graalvm"
+          distribution: "temurin"
           java-version: "25"
           cache: "gradle"
 
