@@ -187,10 +187,12 @@ public class KPipeConsumer implements AutoCloseable {
     return new KPipeConsumerBuilder();
   }
 
-  /// Creates a new KPipeConsumer using the provided builder.
+  /// Creates a consumer from a builder whose `build()` has checked it. Only `build()` turns off
+  /// Kafka's auto-commit and installs an offset manager, so callers outside this package have no
+  /// other way to create a consumer.
   ///
   /// @param builder the builder containing the consumer configuration
-  public KPipeConsumer(final KPipeConsumerBuilder builder) {
+  KPipeConsumer(final KPipeConsumerBuilder builder) {
     // The constructor opens resources in sequence: the Kafka consumer, the dispatcher (PARALLEL
     // owns a virtual-thread executor), an optional built-in DLQ producer, an optional scheduler,
     // the batch wrappers, and a JVM shutdown hook. If any step after the first open throws — e.g.
@@ -1235,7 +1237,7 @@ public class KPipeConsumer implements AutoCloseable {
   /// back so that it and the rest are fetched again.
   ///
   /// @param records the batch of records to process
-  protected void processRecords(final ConsumerRecords<byte[], byte[]> records) {
+  void processRecords(final ConsumerRecords<byte[], byte[]> records) {
     final var remaining = records.iterator();
     while (remaining.hasNext()) {
       final var record = remaining.next();
@@ -1342,11 +1344,11 @@ public class KPipeConsumer implements AutoCloseable {
   /// Processes a single Kafka consumer record by delegating to the [RecordProcessor] engine:
   /// the full deserialize → operators → sink → mark/DLQ unit, including retries per
   /// `withRetry(maxRetries, backoff)` and tracing-span handling. Runs in the current
-  /// virtual thread. Kept on the consumer (and `protected`) as the per-record entry point for
-  /// the dispatcher and for tests that drive a single record without a poll loop.
+  /// virtual thread. Kept on the consumer as the per-record entry point for the dispatcher and for
+  /// tests that drive a single record without a poll loop.
   ///
   /// @param record the Kafka consumer record to process
-  protected void processRecord(final ConsumerRecord<byte[], byte[]> record) {
+  void processRecord(final ConsumerRecord<byte[], byte[]> record) {
     recordProcessor.process(record);
   }
 
