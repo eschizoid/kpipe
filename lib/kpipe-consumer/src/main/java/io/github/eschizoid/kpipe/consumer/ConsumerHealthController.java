@@ -97,19 +97,9 @@ final class ConsumerHealthController {
   private final BackpressureController backpressure;
   private volatile long backpressurePauseStartNanos;
 
-  /// The least time between two logged backpressure pauses. A consumer that stays at its limit
-  /// pauses again after every poll, far too often to log each one.
-  static final Duration PAUSE_LOG_INTERVAL = Duration.ofSeconds(30);
-
-  /// Reads a monotonic clock in nanoseconds. Only the pause log reads it.
+  /// Reads a monotonic clock in nanoseconds, for the length of a backpressure pause.
   private final LongSupplier nanoClock;
-
-  // The four fields below are used on the consumer thread only.
-  private long pauseLoggedAtNanos;
-  private long pausesSinceLogged;
-  private boolean pauseEverLogged;
-  /// Whether the pause that is held now was logged, so its release is logged too.
-  private boolean pauseLogged;
+  private final BackpressureLog backpressureLog;
 
   // ── Circuit breaker (decision module + state machine, nullable = disabled) ─
   private final CircuitBreakerController cbController;
@@ -148,7 +138,7 @@ final class ConsumerHealthController {
     this(backpressure, cbController, scheduler, pauseHook, metricsObserver, System::nanoTime);
   }
 
-  /// Test seam: supplies the clock that spaces out the backpressure pause log.
+  /// Test seam: supplies the clock that times backpressure pauses and spaces out their log.
   ConsumerHealthController(
     final BackpressureController backpressure,
     final CircuitBreakerController cbController,
@@ -158,6 +148,7 @@ final class ConsumerHealthController {
     final LongSupplier nanoClock
   ) {
     this.nanoClock = nanoClock;
+    this.backpressureLog = new BackpressureLog(nanoClock);
     this.backpressure = backpressure;
     this.cbController = cbController;
     this.cbWindow = cbController != null ? new SlidingWindow(cbController.windowSize()) : null;
@@ -224,9 +215,9 @@ final class ConsumerHealthController {
     if (backpressure == null) return;
     switch (backpressure.check(isPaused())) {
       case PAUSE -> {
-        logPause();
+        backpressureLog.paused();
         metricsObserver.onBackpressurePause();
-        backpressurePauseStartNanos = System.nanoTime();
+        backpressurePauseStartNanos = nanoClock.getAsLong();
         if (requestPause(PauseSource.BACKPRESSURE)) pauseHook.onPause();
         // Lost-wakeup guard. The PAUSE decision above came from a metric read taken BEFORE
         // `requestPause` published the BACKPRESSURE bit, but a load drop only unparks the consumer
@@ -256,46 +247,17 @@ final class ConsumerHealthController {
       case NONE -> {
       }
     }
+    backpressureLog.tick(heldByBackpressure(), backpressurePauseStartNanos, backpressure);
   }
 
   /// Releases the backpressure hold: fires the release callback and — when backpressure
   /// was the last holder — the resume callback. Shared by the regular RESUME tick and the
   /// post-pause lost-wakeup guard above.
   private void releaseBackpressure() {
-    final long duration = Math.max(1, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - backpressurePauseStartNanos));
     metricsObserver.onBackpressureRelease();
     final var resumes = releasePause(PauseSource.BACKPRESSURE);
-    if (pauseLogged) {
-      if (resumes) {
-        LOGGER.log(Level.INFO, "Backpressure resolved: resuming consumer (paused for {0} ms)", duration);
-      } else {
-        LOGGER.log(
-          Level.INFO,
-          "Backpressure resolved (paused for {0} ms), other sources still hold the pause: {1}",
-          duration,
-          pauseSources()
-        );
-      }
-    }
+    backpressureLog.released(Duration.ofNanos(nanoClock.getAsLong() - backpressurePauseStartNanos), this);
     if (resumes) pauseHook.onResume();
-  }
-
-  /// Logs a backpressure pause, at most once per [#PAUSE_LOG_INTERVAL]. The line that is logged
-  /// carries the number of pauses since the one before it, so none goes unreported.
-  private void logPause() {
-    final var now = nanoClock.getAsLong();
-    pausesSinceLogged++;
-    pauseLogged = !pauseEverLogged || now - pauseLoggedAtNanos >= PAUSE_LOG_INTERVAL.toNanos();
-    if (!pauseLogged) return;
-    pauseEverLogged = true;
-    LOGGER.log(
-      Level.WARNING,
-      "Backpressure triggered: pausing consumer (in-flight={0}, pauses since the last such line: {1})",
-      backpressure.inFlight().getAsLong(),
-      pausesSinceLogged
-    );
-    pauseLoggedAtNanos = now;
-    pausesSinceLogged = 0;
   }
 
   /// Whether backpressure holds the pause.

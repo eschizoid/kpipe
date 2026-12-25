@@ -15,10 +15,11 @@ import java.util.function.LongSupplier;
 /// * **High watermark** — at or above it, a running consumer pauses
 /// * **Low watermark** — at or below it, a paused consumer resumes
 ///
-/// The high watermark is the limit. The gap down to the low watermark is how many records must
-/// finish before the consumer fetches again, so it is also capacity that stays unused while the
-/// consumer waits. A gap of one poll keeps the consumer at its limit: it resumes as soon as there
-/// is room for the records the next poll returns. A wider gap leaves fewer records in flight on
+/// A running consumer below the high watermark still polls, so the records in flight can pass it by
+/// up to one poll. The gap down to the low watermark is how many records must finish before the
+/// consumer fetches again, so it is also capacity that stays unused while the consumer waits. A gap
+/// of one poll keeps the consumer near its limit: it resumes as soon as there is room for the
+/// records the next poll returns. A wider gap leaves fewer records in flight on
 /// average, and in `KEY_ORDERED` mode fewer keys with a record to run.
 ///
 /// @param highWatermark records in flight at or above which the consumer pauses
