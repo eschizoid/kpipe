@@ -124,6 +124,8 @@ Semantics:
 - **All processing modes.** The buffer counts toward backpressure, so a slow batch destination cannot grow it unbounded.
   A batch also never grows past the high watermark (10,000 by default) plus one poll's records: when buffered records
   are what holds a pause, KPipe flushes them. Raise the watermark with `withBackpressure(high, low)` for larger batches.
+  When the same consumer also has routes without a batch sink, each pause may flush a partly filled batch, and a lower
+  `low` makes that rarer.
 - **Multi-topic.** Each `KPipe.multi(...)` route can choose `.toBatch(...)` independently.
 - **Coverage contract enforced.** A `BatchResult` that does not account for every position `[0, batchSize)` is treated
   as a contract violation: the unaccounted records are routed to the DLQ rather than silently marked processed.

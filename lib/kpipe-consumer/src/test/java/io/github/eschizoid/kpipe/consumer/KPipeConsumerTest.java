@@ -1218,7 +1218,7 @@ class KPipeConsumerTest {
 
   @Test
   void withBackpressureNoArgShouldUseDefaultWatermarks() {
-    // withBackpressure() with no args should build successfully (uses 10_000 / 7_000 defaults)
+    // withBackpressure() with no args should build successfully (uses the default watermarks)
     assertDoesNotThrow(() ->
       KPipeConsumer.builder()
         .withProperties(properties)

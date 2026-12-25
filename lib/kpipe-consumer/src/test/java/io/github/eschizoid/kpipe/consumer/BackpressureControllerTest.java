@@ -12,6 +12,25 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 class BackpressureControllerTest {
 
+  /// A consumer at its limit fetches again when there is room for one more poll. Kafka's default
+  /// poll is 500 records.
+  @Test
+  void theDefaultConsumerResumesOnePollBelowItsLimit() {
+    final var inFlight = new AtomicLong(BackpressureController.DEFAULT_HIGH_WATERMARK);
+    final var controller = new BackpressureController(
+      BackpressureController.DEFAULT_HIGH_WATERMARK,
+      BackpressureController.DEFAULT_LOW_WATERMARK,
+      inFlight::get
+    );
+    assertEquals(Action.PAUSE, controller.check(false));
+
+    inFlight.set(BackpressureController.DEFAULT_HIGH_WATERMARK - 499);
+    assertEquals(Action.NONE, controller.check(true), "no room for a whole poll yet");
+
+    inFlight.set(BackpressureController.DEFAULT_HIGH_WATERMARK - 500);
+    assertEquals(Action.RESUME, controller.check(true));
+  }
+
   @Test
   void shouldRejectInvalidWatermarks() {
     assertThrows(IllegalArgumentException.class, () -> new BackpressureController(0, 0, () -> 0L));

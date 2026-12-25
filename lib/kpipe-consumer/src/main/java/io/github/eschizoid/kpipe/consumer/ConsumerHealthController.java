@@ -2,6 +2,7 @@ package io.github.eschizoid.kpipe.consumer;
 
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
+import java.time.Duration;
 import java.util.EnumSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -13,6 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 
 /// Host-level health controller. Composes pause arbitration, backpressure watermarks, and
@@ -95,6 +97,10 @@ final class ConsumerHealthController {
   private final BackpressureController backpressure;
   private volatile long backpressurePauseStartNanos;
 
+  /// Reads a monotonic clock in nanoseconds, for the length of a backpressure pause.
+  private final LongSupplier nanoClock;
+  private final BackpressureLog backpressureLog;
+
   // ── Circuit breaker (decision module + state machine, nullable = disabled) ─
   private final CircuitBreakerController cbController;
   private final SlidingWindow cbWindow;
@@ -129,6 +135,20 @@ final class ConsumerHealthController {
     final PauseLifecycleHook pauseHook,
     final HealthMetricsObserver metricsObserver
   ) {
+    this(backpressure, cbController, scheduler, pauseHook, metricsObserver, System::nanoTime);
+  }
+
+  /// Test seam: supplies the clock that times backpressure pauses and spaces out their log.
+  ConsumerHealthController(
+    final BackpressureController backpressure,
+    final CircuitBreakerController cbController,
+    final ScheduledExecutorService scheduler,
+    final PauseLifecycleHook pauseHook,
+    final HealthMetricsObserver metricsObserver,
+    final LongSupplier nanoClock
+  ) {
+    this.nanoClock = nanoClock;
+    this.backpressureLog = new BackpressureLog(nanoClock);
     this.backpressure = backpressure;
     this.cbController = cbController;
     this.cbWindow = cbController != null ? new SlidingWindow(cbController.windowSize()) : null;
@@ -195,13 +215,9 @@ final class ConsumerHealthController {
     if (backpressure == null) return;
     switch (backpressure.check(isPaused())) {
       case PAUSE -> {
-        LOGGER.log(
-          Level.WARNING,
-          "Backpressure triggered: pausing consumer (in-flight={0})",
-          backpressure.inFlight().getAsLong()
-        );
+        backpressureLog.paused();
         metricsObserver.onBackpressurePause();
-        backpressurePauseStartNanos = System.nanoTime();
+        backpressurePauseStartNanos = nanoClock.getAsLong();
         if (requestPause(PauseSource.BACKPRESSURE)) pauseHook.onPause();
         // Lost-wakeup guard. The PAUSE decision above came from a metric read taken BEFORE
         // `requestPause` published the BACKPRESSURE bit, but a load drop only unparks the consumer
@@ -231,25 +247,17 @@ final class ConsumerHealthController {
       case NONE -> {
       }
     }
+    backpressureLog.tick(heldByBackpressure(), backpressurePauseStartNanos, backpressure);
   }
 
   /// Releases the backpressure hold: fires the release callback and — when backpressure
   /// was the last holder — the resume callback. Shared by the regular RESUME tick and the
   /// post-pause lost-wakeup guard above.
   private void releaseBackpressure() {
-    final long duration = Math.max(1, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - backpressurePauseStartNanos));
     metricsObserver.onBackpressureRelease();
-    if (releasePause(PauseSource.BACKPRESSURE)) {
-      LOGGER.log(Level.INFO, "Backpressure resolved: resuming consumer (paused for {0} ms)", duration);
-      pauseHook.onResume();
-    } else {
-      LOGGER.log(
-        Level.INFO,
-        "Backpressure resolved (paused for {0} ms), other sources still hold the pause: {1}",
-        duration,
-        pauseSources()
-      );
-    }
+    final var resumes = releasePause(PauseSource.BACKPRESSURE);
+    backpressureLog.released(Duration.ofNanos(nanoClock.getAsLong() - backpressurePauseStartNanos), this);
+    if (resumes) pauseHook.onResume();
   }
 
   /// Whether backpressure holds the pause.

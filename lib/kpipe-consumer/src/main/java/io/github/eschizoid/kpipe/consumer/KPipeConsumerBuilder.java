@@ -403,7 +403,7 @@ public final class KPipeConsumerBuilder {
   }
 
   /// Enables backpressure control using the default watermarks: high = 10,000 (pause) and
-  /// low = 7,000 (resume). Use [#withBackpressure(long, long)] to configure custom values.
+  /// low = 9,500 (resume). Use [#withBackpressure(long, long)] to configure custom values.
   ///
   /// Backpressure is enabled by default.
   ///

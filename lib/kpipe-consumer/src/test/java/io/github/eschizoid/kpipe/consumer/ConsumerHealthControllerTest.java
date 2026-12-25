@@ -5,13 +5,21 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.text.MessageFormat;
 import java.time.Duration;
 import java.util.EnumSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -239,6 +247,139 @@ class ConsumerHealthControllerTest {
     health.tickBackpressure();
     assertEquals(1, resumes.get(), "resume fires through the PauseLifecycleHook");
     assertFalse(health.isPaused());
+  }
+
+  @Test
+  void aConsumerThatKeepsPausingLogsOncePerIntervalAndCountsEveryPause() {
+    try (var log = new BackpressureLogProbe()) {
+      log.pause();
+      log.resume();
+      for (var cycle = 0; cycle < 4; cycle++) {
+        log.pause();
+        log.resume();
+      }
+      assertEquals(5, hook.backpressurePauses, "every pause is counted in the metrics");
+      assertEquals(2, log.lines.size(), log.lines::toString);
+      assertTrue(
+        log.lines.getFirst().startsWith("WARNING Backpressure triggered: consumer paused"),
+        log.lines::toString
+      );
+      assertTrue(log.lines.getLast().startsWith("INFO Backpressure resolved: resuming"), log.lines::toString);
+
+      log.clock.addAndGet(BackpressureLog.INTERVAL.toNanos());
+      log.pause();
+      assertEquals(3, log.lines.size(), log.lines::toString);
+      assertTrue(log.lines.getLast().contains("pauses since the last such line: 5"), log.lines::toString);
+    }
+  }
+
+  @Test
+  void aPauseThatLastsIsLoggedEveryIntervalEvenWhenItsStartWasNot() {
+    try (var log = new BackpressureLogProbe()) {
+      log.pause();
+      log.resume();
+      log.pause();
+      assertEquals(2, log.lines.size(), "the second pause starts inside the interval");
+
+      log.clock.addAndGet(BackpressureLog.INTERVAL.toNanos());
+      log.health.tickBackpressure();
+      log.health.tickBackpressure();
+      assertEquals(3, log.lines.size(), log.lines::toString);
+      assertEquals(
+        "WARNING Backpressure triggered: consumer paused for 30,000 ms (in-flight=10, resumes at 9, " +
+          "pauses since the last such line: 1)",
+        log.lines.getLast()
+      );
+
+      log.clock.addAndGet(BackpressureLog.INTERVAL.toNanos());
+      log.health.tickBackpressure();
+      assertEquals(4, log.lines.size(), log.lines::toString);
+      assertTrue(log.lines.getLast().contains("paused for 60,000 ms"), log.lines::toString);
+
+      log.resume();
+      assertEquals("INFO Backpressure resolved: resuming consumer (paused for 60,000 ms)", log.lines.getLast());
+    }
+  }
+
+  @Test
+  void pausesThatStopAreStillCountedInTheLog() {
+    try (var log = new BackpressureLogProbe()) {
+      for (var cycle = 0; cycle < 4; cycle++) {
+        log.pause();
+        log.resume();
+      }
+      log.clock.addAndGet(BackpressureLog.INTERVAL.toNanos());
+      log.health.tickBackpressure();
+      log.health.tickBackpressure();
+      assertEquals(3, log.lines.size(), log.lines::toString);
+      assertEquals(
+        "WARNING Backpressure triggered and resolved (pauses since the last such line: 3)",
+        log.lines.getLast()
+      );
+
+      log.pause();
+      log.resume();
+      assertEquals(3, log.lines.size(), "a pause that was not logged has no end to log");
+    }
+  }
+
+  @Test
+  void theEndOfALoggedPauseNamesTheSourcesThatStillHoldIt() {
+    try (var log = new BackpressureLogProbe()) {
+      log.pause();
+      log.health.requestPause(PauseSource.MANUAL);
+      log.resume();
+      assertEquals(
+        "INFO Backpressure resolved (paused for 0 ms), other sources still hold the pause: [MANUAL]",
+        log.lines.getLast()
+      );
+    }
+  }
+
+  /// A controller that pauses at 10 records and resumes at 9, on a clock the test moves, and the
+  /// lines its backpressure log writes.
+  private final class BackpressureLogProbe extends Handler implements AutoCloseable {
+
+    private final List<String> lines = new CopyOnWriteArrayList<>();
+    private final AtomicLong clock = new AtomicLong(1);
+    private final AtomicInteger inFlight = new AtomicInteger();
+    private final ConsumerHealthController health = new ConsumerHealthController(
+      new BackpressureController(10, 9, inFlight::get),
+      null,
+      scheduler,
+      hook,
+      hook,
+      clock::get
+    );
+    private final Logger logger = Logger.getLogger(BackpressureLog.class.getName());
+
+    BackpressureLogProbe() {
+      logger.addHandler(this);
+    }
+
+    void pause() {
+      inFlight.set(10);
+      health.tickBackpressure();
+    }
+
+    void resume() {
+      inFlight.set(9);
+      health.tickBackpressure();
+    }
+
+    @Override
+    public void publish(final LogRecord record) {
+      final var format = new MessageFormat(record.getMessage(), Locale.ROOT);
+      lines.add(record.getLevel() + " " + format.format(record.getParameters()));
+    }
+
+    @Override
+    public void flush() {}
+
+    @Override
+    public void close() {
+      logger.removeHandler(this);
+    }
   }
 
   @Test

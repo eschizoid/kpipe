@@ -132,8 +132,16 @@ that a batch sink reads through `RecordContext.currentBatch()`. Two rules hold w
 
 Enabled by default. KPipe counts the records in flight: being processed, queued behind their key, or buffered for a
 batch flush. At the high watermark (default 10,000) it pauses all assigned partitions; at the low watermark (default
-7,000) it resumes, and the gap between the two prevents oscillation. A paused consumer **keeps polling**: paused
-partitions fetch nothing, but the poll keeps the consumer's group membership alive (no `max.poll.interval.ms` eviction).
+9,500) it resumes. The default gap is one poll of `max.poll.records` (500), so a consumer at its limit fetches again as
+soon as there is room for the next poll and stays close to the limit. A wider gap makes pauses fewer and longer and
+leaves less in flight between them, which in `KEY_ORDERED` mode also means fewer keys with a record to run. If you raise
+`max.poll.records`, widen the gap to match. A paused consumer **keeps polling**: paused partitions fetch nothing, but
+the poll keeps the consumer's group membership alive (no `max.poll.interval.ms` eviction).
+
+A consumer that stays at its limit pauses after almost every poll. Each pause is counted in the metrics, and the
+`Backpressure triggered` log line appears at most once every 30 seconds, with the number of pauses since the last one. A
+pause that lasts is logged again about every 30 seconds until it ends, with how long it has lasted and the records in
+flight. The consumer writes these lines between polls, so a long poll timeout can delay them.
 
 The count is the same in every processing mode, and only the consumer's own work brings it down, so a pause ends as that
 work finishes. Work that never finishes can hold it: more records than the low watermark stuck in your operators or
@@ -145,7 +153,9 @@ shows up as lag. Lag never pauses a consumer.
 When the records still being processed are at or below the low watermark and buffered ones keep the count above it,
 KPipe flushes the buffers, because a paused consumer cannot fetch the records that would fill the batch. A `BatchPolicy`
 with a `maxSize` above the high watermark therefore gets batches of at most the high watermark plus one poll's records;
-raise the watermark to get larger ones.
+raise the watermark to get larger ones. A consumer that also has routes without a batch sink can get smaller batches,
+because each pause may flush what is buffered at that moment. A wider gap between the watermarks makes those flushes
+rarer.
 
 During a backpressure hold the consumer parks for up to the poll timeout and then polls with a zero timeout; a
 completion that drains in-flight work to the low watermark ends the park early. The consumer waits the same way for the
