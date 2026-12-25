@@ -87,6 +87,7 @@ public class KPipeConsumer implements AutoCloseable {
   private final AtomicReference<Thread> consumerThread = new AtomicReference<>();
   /// The thread running [#start], until the consumer thread takes over or the start is abandoned.
   private volatile Thread startingThread;
+  private final Runnable onRecordDone = this::wakeIfBackpressureDrained;
   private final Duration waitForMessagesTimeout;
   private final Duration threadTerminationTimeout;
   private final OffsetManager offsetManager;
@@ -1249,7 +1250,7 @@ public class KPipeConsumer implements AutoCloseable {
         return;
       }
       if (offsetManager != null) trackOffset(record);
-      dispatcher.dispatch(record, () -> processRecord(record), this::wakeIfBackpressureDrained);
+      dispatcher.dispatch(record, () -> processRecord(record), onRecordDone);
     }
   }
 

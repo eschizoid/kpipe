@@ -214,7 +214,11 @@ final class RecordProcessor {
     // bound in TraceContext so a Kafka sink writes this record's trace whatever thread it runs on.
     // The tracer is guarded, so none of its calls can fail the record.
     try (var _ = span.activate()) {
-      switch (TraceContext.callWith(span, () -> tryProcessRecord(record, span))) {
+      switch (
+        span == Tracer.SpanScope.noop()
+          ? tryProcessRecord(record, span)
+          : TraceContext.callWith(span, () -> tryProcessRecord(record, span))
+      ) {
         case PROCESSED -> {
           final var durationNanos = System.nanoTime() - startNanos;
           topic.processingNanos.add(durationNanos);

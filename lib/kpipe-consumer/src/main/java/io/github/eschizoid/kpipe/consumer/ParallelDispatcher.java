@@ -89,7 +89,7 @@ final class ParallelDispatcher implements Dispatcher {
   ) {
     inFlight.incrementAndGet();
     try {
-      executor.submit(() -> {
+      executor.execute(() -> {
         try {
           try {
             processTask.run();
