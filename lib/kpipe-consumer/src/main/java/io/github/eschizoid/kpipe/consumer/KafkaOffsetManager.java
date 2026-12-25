@@ -65,10 +65,9 @@ public final class KafkaOffsetManager implements OffsetManager {
   /// Released by [#signalClosing] or [#close]; ends the wait between store load retries.
   private final CountDownLatch closing = new CountDownLatch(1);
 
-  /// Per-partition offset bookkeeping — the pending windows, highest-processed marks, the interned
-  /// `TopicPartition` cache, and the single commit-frontier rule they feed. This manager owns
-  /// lifecycle, scheduling, commit I/O, and rebalance orchestration; the ledger owns everything
-  /// keyed by partition (see [OffsetLedger]).
+  /// The offsets of every partition and the commit-frontier rule. This manager owns lifecycle,
+  /// scheduling, commit I/O, and rebalance orchestration; the ledger owns everything keyed by
+  /// partition (see [OffsetLedger]).
   private final OffsetLedger ledger = new OffsetLedger();
 
   private static final Duration FINAL_COMMIT_TIMEOUT = ConsumerDefaults.FINAL_COMMIT;
