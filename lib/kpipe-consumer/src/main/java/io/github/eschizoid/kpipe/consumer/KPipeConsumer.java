@@ -99,7 +99,6 @@ public class KPipeConsumer implements AutoCloseable {
   /// circuit, leaking the dispatcher / scheduler / offset manager / DLQ producer / batch
   /// wrappers for the JVM's lifetime.
   private final AtomicBoolean resourcesReleased = new AtomicBoolean(false);
-  private final AtomicBoolean closingSignalled = new AtomicBoolean(false);
   private final ProcessingMode processingMode;
   private final ConsumerCounters counters = new ConsumerCounters();
   private final GuardedMetricsExporter exporter;
@@ -596,12 +595,8 @@ public class KPipeConsumer implements AutoCloseable {
         consumerThread.set(thread);
         // A wake-up or a close() that came before the line above had no thread to wake. The
         // consumer thread re-checks its state when it wakes, so an extra wake-up does no harm.
-        if (isRunning()) {
-          LockSupport.unpark(thread);
-        } else {
-          signalClosing();
-          wakePollLoop(thread);
-        }
+        if (isRunning()) LockSupport.unpark(thread);
+        else wakePollLoop(thread);
       } else {
         abandonStart();
       }
@@ -1058,22 +1053,14 @@ public class KPipeConsumer implements AutoCloseable {
   /// consumer thread can drop its pending count and let `close()` proceed promptly instead of
   /// spinning past `threadTerminationTimeout`.
   private void initiateShutdown() {
-    signalClosing();
+    if (offsetManager != null) offsetManager.signalClosing();
     stopMetricsLogThread();
     commandQueue.offer(new ConsumerCommand.Close());
+    dispatcher.signalShutdown();
     if (waitForMessagesTimeout.toMillis() > 0 && dispatcher.drainableCount() > 0) {
       LOGGER.log(Level.INFO, "Waiting for {0} dispatched records to complete", dispatcher.drainableCount());
       awaitDispatchIdle(waitForMessagesTimeout);
     }
-  }
-
-  /// Tells the parts that can hold the consumer thread to let it go. Comes from [#close], or from
-  /// [#start] for a close that came before the thread was published. The two can overlap, so it
-  /// runs once.
-  private void signalClosing() {
-    if (!closingSignalled.compareAndSet(false, true)) return;
-    if (offsetManager != null) offsetManager.signalClosing();
-    dispatcher.signalShutdown();
   }
 
   /// Ends a poll or a wait the consumer thread is in, so that it sees a changed state at once.

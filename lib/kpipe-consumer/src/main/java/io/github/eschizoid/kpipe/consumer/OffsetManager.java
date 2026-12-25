@@ -24,11 +24,9 @@ import org.apache.kafka.common.TopicPartition;
 ///    cannot tell, unlike Kafka, would move the new owner's offset backwards.
 /// 5. [#close()], once, normally on the consumer thread before the Kafka consumer closes, or on the
 ///    caller's thread for a consumer that never started. `close` makes the final commit. When
-///    another thread closes the consumer, [#signalClosing()] comes once, on a thread other than the
-///    consumer thread and concurrently with it, so a manager blocking the consumer thread can stop.
-///    It normally comes before `close`, and a poll loop that ends on its own goes straight to
-///    `close`. When the consumer ends while [KPipeConsumer#start()] is still returning,
-///    `signalClosing` may follow `close`, so it must do no harm then.
+///    another thread closes the consumer, [#signalClosing()] comes first, on that thread and
+///    concurrently with the consumer thread, so a manager blocking the consumer thread can stop. A
+///    poll loop that ends on its own goes straight to `close`.
 ///
 /// Only the consumer thread may call the Kafka consumer. To commit from a timer, go through the
 /// consumer's [CommitExecutor] (`KPipeConsumerBuilder.getCommitExecutor()`), which runs the

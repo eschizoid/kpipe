@@ -15,6 +15,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.MockConsumer;
@@ -22,21 +23,30 @@ import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
 
-/// Consumers built from one builder share its settings and nothing else.
+/// Consumers built from one builder share its settings and the objects passed to it. What the
+/// builder creates belongs to one consumer.
 class OneBuilderManyConsumersTest {
 
   private static final String TOPIC = "orders";
   private static final TopicPartition PARTITION = new TopicPartition(TOPIC, 0);
   private static final Duration WAIT = Duration.ofSeconds(20);
 
+  /// The first consumer's thread is held in a poll while it closes, so it cannot take the close
+  /// request out of a queue the two might share before the second consumer sees it.
   @Test
   void closingOneConsumerLeavesTheOtherRunning() throws InterruptedException {
     final var kafkas = new ArrayList<CountingConsumer>();
-    final var builder = builder(kafkas).withTopic(TOPIC).withPipeline(TestPipelines.identity());
+    final var builder = builder(kafkas)
+      .withTopic(TOPIC)
+      .withPipeline(TestPipelines.identity())
+      .withThreadTerminationTimeout(Duration.ofMillis(200));
 
     try (final var first = builder.build(); final var second = builder.build()) {
+      kafkas.get(0).held = true;
       first.start();
       second.start();
+      pollsAgain(kafkas.get(1));
+      TestAwaits.pollUntil(() -> kafkas.get(0).polls.get() == 1, WAIT, "the first consumer is held in its poll");
       first.close();
 
       pollsAgain(kafkas.get(1));
@@ -115,6 +125,8 @@ class OneBuilderManyConsumersTest {
   private static final class CountingConsumer extends MockConsumer<byte[], byte[]> {
 
     final AtomicInteger polls = new AtomicInteger();
+    /// While set, a poll blocks until its thread is interrupted.
+    volatile boolean held;
 
     CountingConsumer() {
       super("earliest");
@@ -125,9 +137,15 @@ class OneBuilderManyConsumersTest {
     @Override
     public synchronized void subscribe(final Collection<String> topics, final ConsumerRebalanceListener listener) {}
 
+    /// Not synchronized, so a held poll does not keep the consumer that closes from calling
+    /// `wakeup()`, which a real client accepts at any time.
     @Override
-    public synchronized ConsumerRecords<byte[], byte[]> poll(final Duration timeout) {
+    public ConsumerRecords<byte[], byte[]> poll(final Duration timeout) {
       polls.incrementAndGet();
+      if (held) {
+        while (!Thread.currentThread().isInterrupted()) LockSupport.park();
+        held = false;
+      }
       return super.poll(timeout);
     }
   }

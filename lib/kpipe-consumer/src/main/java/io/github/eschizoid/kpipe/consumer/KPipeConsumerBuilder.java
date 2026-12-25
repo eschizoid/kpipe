@@ -370,7 +370,9 @@ public final class KPipeConsumerBuilder {
   /// the queue.
   ///
   /// Call it inside an [#withOffsetManagerProvider] lambda, which runs once per consumer, so an
-  /// externally constructed [KafkaOffsetManager] commits through its own consumer's thread:
+  /// externally constructed [KafkaOffsetManager] commits through its own consumer's thread. An
+  /// executor taken before `build()` serves the next consumer only, and keeps the queue that was
+  /// set when it was taken.
   ///
   /// ```java
   /// builder.withOffsetManagerProvider(consumer ->
@@ -583,7 +585,14 @@ public final class KPipeConsumerBuilder {
   }
 
   /// Builds a new KPipeConsumer with the configured settings. Each call builds another consumer
-  /// with the same settings and a lifecycle of its own.
+  /// with the same settings.
+  ///
+  /// The consumers share the objects passed to this builder, so check that those can be shared. A
+  /// [BatchSink] then has to be thread-safe, because each consumer flushes on its own. A
+  /// [KPipeProducer] that created its own Kafka producer is closed by the first consumer that
+  /// closes, and the others can no longer write to the dead-letter topic. Pass a producer built
+  /// with `withProducer(...)`, which stays open, or only a dead-letter topic, which gives each
+  /// consumer a producer of its own.
   ///
   /// @return a new KPipeConsumer instance
   public KPipeConsumer build() {
