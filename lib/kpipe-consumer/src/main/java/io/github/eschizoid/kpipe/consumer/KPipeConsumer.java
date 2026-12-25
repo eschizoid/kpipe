@@ -590,20 +590,19 @@ public class KPipeConsumer implements AutoCloseable {
     if (!state.compareAndSet(ConsumerState.CREATED, ConsumerState.RUNNING)) return;
     startingThread = Thread.currentThread();
     GraalCompilerWarning.logOnce();
-    // Once it runs, the consumer thread owns the teardown: it ends as soon as the state changes.
-    var threadStarted = false;
     try {
       startParts();
       final var thread = consumerThread();
       if (isRunning()) {
+        // From here on the consumer thread owns the teardown: it ends as soon as the state changes.
         startThread(thread);
-        threadStarted = true;
       } else {
         abandonStart();
       }
     } catch (final Throwable e) {
       try {
-        if (!threadStarted) abandonStart();
+        // Starting the thread is the last step, so no consumer thread runs when a step failed.
+        abandonStart();
       } catch (final Throwable suppressed) {
         e.addSuppressed(suppressed);
       }
@@ -1066,9 +1065,8 @@ public class KPipeConsumer implements AutoCloseable {
 
   /// A manager that throws here must not keep the consumer thread from being woken and joined.
   private void signalOffsetManager() {
-    if (offsetManager == null) return;
     try {
-      offsetManager.signalClosing();
+      if (offsetManager != null) offsetManager.signalClosing();
     } catch (final Exception e) {
       LOGGER.log(Level.WARNING, "OffsetManager.signalClosing threw", e);
     }
