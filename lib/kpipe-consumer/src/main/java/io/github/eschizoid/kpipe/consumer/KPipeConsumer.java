@@ -591,10 +591,12 @@ public class KPipeConsumer implements AutoCloseable {
       final var thread = consumerThread();
       if (isRunning()) {
         // The consumer thread now owns the teardown: it ends as soon as the state changes.
-        thread.start();
+        startThread(thread);
         consumerThread.set(thread);
-        // A close() that came before the line above had no thread to wake.
-        if (!isRunning()) wakePollLoop(thread);
+        // A wake-up or a close() that came before the line above had no thread to wake. The
+        // consumer thread re-checks its state when it wakes, so an extra wake-up does no harm.
+        if (isRunning()) LockSupport.unpark(thread);
+        else wakePollLoop(thread);
       } else {
         abandonStart();
       }
@@ -610,6 +612,11 @@ public class KPipeConsumer implements AutoCloseable {
       startingThread = null;
     }
     if (isRunning()) LOGGER.log(Level.INFO, "Consumer started for topics {0}", topics);
+  }
+
+  /// Test seam: a test overrides it to let the consumer thread run before [#start] publishes it.
+  void startThread(final Thread thread) {
+    thread.start();
   }
 
   /// Takes down what [#start] has started, when no consumer thread will.
