@@ -314,6 +314,7 @@ public class KafkaTimelineProbe {
       if (neverPauses()) builder.withBackpressure(1_000_000, 999_000);
       System.setProperty("kpipe.probe.platformConsumer", Boolean.toString(platformThread()));
       System.setProperty("kpipe.probe.bare", Boolean.toString(bare()));
+      System.setProperty("kpipe.probe.mode", probeMode());
       consumer = builder.build();
     }
 
@@ -327,6 +328,10 @@ public class KafkaTimelineProbe {
 
     boolean bare() {
       return false;
+    }
+
+    String probeMode() {
+      return "";
     }
 
     void start() {
@@ -436,6 +441,69 @@ public class KafkaTimelineProbe {
   @Benchmark
   @OperationsPerInvocation(TARGET_MESSAGES)
   public void kpipeBare(final KpipeBare arm) {
+    arm.start();
+    arm.await();
+  }
+
+  @State(Scope.Thread)
+  public static class KpipeNoScoped extends KpipeParallel {
+
+    @Override
+    String name() {
+      return "kpipeNoScoped";
+    }
+
+    @Override
+    String probeMode() {
+      return "noScoped";
+    }
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(TARGET_MESSAGES)
+  public void kpipeNoScoped(final KpipeNoScoped arm) {
+    arm.start();
+    arm.await();
+  }
+
+  @State(Scope.Thread)
+  public static class KpipeOneScoped extends KpipeParallel {
+
+    @Override
+    String name() {
+      return "kpipeOneScoped";
+    }
+
+    @Override
+    String probeMode() {
+      return "oneScoped";
+    }
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(TARGET_MESSAGES)
+  public void kpipeOneScoped(final KpipeOneScoped arm) {
+    arm.start();
+    arm.await();
+  }
+
+  @State(Scope.Thread)
+  public static class KpipeNoCounters extends KpipeParallel {
+
+    @Override
+    String name() {
+      return "kpipeNoCounters";
+    }
+
+    @Override
+    String probeMode() {
+      return "noCounters";
+    }
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(TARGET_MESSAGES)
+  public void kpipeNoCounters(final KpipeNoCounters arm) {
     arm.start();
     arm.await();
   }

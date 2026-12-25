@@ -17,6 +17,11 @@ public final class TraceContext {
 
   private TraceContext() {}
 
+  /// Probe only: the scoped value itself, so a caller can bind it together with another one.
+  public static ScopedValue<Tracer.SpanScope> key() {
+    return CURRENT;
+  }
+
   /// @return the span of the record being processed on this thread, or [Tracer.SpanScope#noop()]
   ///     when none is
   public static Tracer.SpanScope current() {

@@ -58,6 +58,10 @@ final class RecordProcessor {
   /// Wakes the consumer thread when a batch flush may have drained an in-flight backpressure hold.
   private final Runnable loadReleased;
   private final boolean probeBare = Boolean.getBoolean("kpipe.probe.bare");
+  private final String probeMode = System.getProperty("kpipe.probe.mode", "");
+  private final boolean probeNoScoped = probeMode.equals("noScoped");
+  private final boolean probeOneScoped = probeMode.equals("oneScoped");
+  private final boolean probeNoCounters = probeMode.equals("noCounters");
 
   /// Where a record ended up after its attempts.
   private enum Outcome {
@@ -210,6 +214,15 @@ final class RecordProcessor {
       markOffsetProcessed(record);
       return;
     }
+    if (probeNoCounters) {
+      final var quietSpan = tracer.startConsumerSpan(record, consumerGroup);
+      try (var _ = quietSpan.activate()) {
+        TraceContext.callWith(quietSpan, () -> tryProcessRecord(record, quietSpan));
+      } finally {
+        finished(record, quietSpan);
+      }
+      return;
+    }
     final var topic = counters.topic(record.topic());
     topic.received.increment();
 
@@ -220,7 +233,11 @@ final class RecordProcessor {
     // bound in TraceContext so a Kafka sink writes this record's trace whatever thread it runs on.
     // The tracer is guarded, so none of its calls can fail the record.
     try (var _ = span.activate()) {
-      switch (TraceContext.callWith(span, () -> tryProcessRecord(record, span))) {
+      switch (
+        probeNoScoped || probeOneScoped
+          ? tryProcessRecord(record, span)
+          : TraceContext.callWith(span, () -> tryProcessRecord(record, span))
+      ) {
         case PROCESSED -> {
           final var durationNanos = System.nanoTime() - startNanos;
           topic.processingNanos.add(durationNanos);
@@ -297,6 +314,10 @@ final class RecordProcessor {
 
       final int current = attempt;
       try {
+        if (probeNoScoped) return attemptBody.run(current);
+        if (probeOneScoped) return RecordContext.callWithAlso(TraceContext.key(), span, context, () ->
+          attemptBody.run(current)
+        );
         return RecordContext.callWith(context, () -> attemptBody.run(current));
       } catch (final Exception e) {
         if (interruptedBy(e)) {

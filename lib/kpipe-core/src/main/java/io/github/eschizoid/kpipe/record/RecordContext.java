@@ -215,6 +215,16 @@ public abstract class RecordContext {
     return ScopedValue.where(CURRENT, new Binding(context, null)).call(op);
   }
 
+  /// Probe only: binds `other` and the record in one scope.
+  public static <T, R, X extends Throwable> R callWithAlso(
+    final ScopedValue<T> other,
+    final T value,
+    final RecordContext context,
+    final ScopedValue.CallableOp<R, X> op
+  ) throws X {
+    return ScopedValue.where(other, value).where(CURRENT, new Binding(context, null)).call(op);
+  }
+
   /// Runs `op` as a batch sink: [#currentBatch()] returns `contexts` and [#current()] throws. The
   /// consumer calls this for each flush; a test calls it to run a batch sink that reads its
   /// records.
