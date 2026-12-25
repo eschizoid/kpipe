@@ -11,6 +11,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.apache.kafka.clients.admin.Admin;
@@ -324,7 +325,7 @@ class ExternalOffsetIntegrationTest {
     final MockConsumer<byte[], byte[]> mc,
     final OffsetStore store,
     final ProcessingMode mode,
-    final java.util.function.Consumer<String> onRecord
+    final Consumer<String> onRecord
   ) {
     return KPipeConsumer.builder()
       .withProperties(properties)
