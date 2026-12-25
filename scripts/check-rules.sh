@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if ! python3 - <<'PY'
-import pathlib, re, subprocess, sys
+import collections, pathlib, re, subprocess, sys
 
 tracked = subprocess.run(["git", "ls-files", "*.java"], capture_output=True, text=True, check=True).stdout.split("\n")
 sources = [pathlib.Path(f) for f in tracked if f and pathlib.Path(f).is_file()]
@@ -21,9 +21,10 @@ everywhere = lambda p: True
 rules = [
     (library, r"\b(Inheritable)?ThreadLocal\b", "per-record state is a ScopedValue, not a ThreadLocal"),
     (library, r"\borg\.(slf4j|apache\.log4j|apache\.logging)\b", "log with System.Logger"),
-    (test, r"\bjava\.lang\.reflect\b|\.setAccessible\(|\.getDeclared(Field|Method|Constructor)s?\(",
+    (test, r"\bjava\.lang\.reflect\b|\.setAccessible\(|\.getDeclared(Field|Method|Constructor)s?\("
+           r"|\.getMethods?\(|\.getConstructors?\(|\bClass\.forName\(|\bMethodHandles\b",
      "no reflection in tests; add a package-private test seam"),
-    (everywhere, r"\.printStackTrace\(", "log the exception instead of printing its stack trace"),
+    (everywhere, r"\bprintStackTrace\b", "log the exception instead of printing its stack trace"),
     (everywhere, r"@Deprecated\b", "delete an old API and move its callers; nothing is deprecated before 2.0"),
 ]
 # Comments and literals, longest forms first, so a quote in a comment or a // in a string is not
@@ -31,15 +32,22 @@ rules = [
 token = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.S)
 qualified = re.compile(r"(?<![\w.])(?:java|javax|org|io|com)(?:\.[a-z_]\w*)+\.([A-Z]\w*)")
 
+package = lambda p: "/".join(p.parts[p.parts.index("java") + 1 : -1]) if "java" in p.parts else str(p.parent)
+siblings = collections.defaultdict(set)
+for path in sources:
+    siblings[package(path)].add(path.stem)
+
 for path in sources:
     text = path.read_text()
     for comment in token.finditer(text):
-        if comment[0].startswith("/**"):
+        if comment[0].startswith("/**") and comment[0] != "/**/":
             problems.append(f"{path}:{text.count(chr(10), 0, comment.start()) + 1}: write doc comments with ///")
     code = token.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text)
-    # A qualified name is right only where another class already has the simple name.
+    # A qualified name is right only where another class already has the simple name: one the file
+    # imports or declares, or one of its own package, which an import would hide.
     taken = set(re.findall(r"^import (?:static )?[\w.]+\.(\w+)\s*;", code, re.M))
     taken |= set(re.findall(r"\b(?:class|interface|record|enum) (\w+)", code))
+    taken |= siblings[package(path)]
     if re.search(r"^import org\.apache\.kafka\.clients\.consumer\.\*;", code, re.M):
         taken.add("Consumer")
     for number, line in enumerate(code.split("\n"), 1):
@@ -89,10 +97,18 @@ stated = {
         f"high watermark (default {high:,})",
         f"low watermark (default {low:,})",
         f"commit every {commit} seconds by default",
+        f"{commit}s by default",
+        f"default {poll} ms poll timeout",
         f"distinct keys (default {keys:,})",
     ],
     "docs/SINKS.md": [f"high watermark ({high:,} by default)"],
-    "benchmarks/METHODOLOGY.md": [f"{high:,}-record active in-flight limit", f"below the limit ({high:,}/{low:,})"],
+    "docs/RUNBOOK.md": [f"with the default of {commit} seconds"],
+    "benchmarks/METHODOLOGY.md": [
+        f"{high:,}-record active in-flight limit",
+        f"{high:,}-record in-flight limit (matches KPipe)",
+        f"below the limit ({high:,}/{low:,})",
+        f"every {commit} seconds, on rebalance",
+    ],
     "benchmarks/README.md": [f"{high:,}-record active in-flight limit"],
     consumer + "KPipeConsumerBuilder.java": [
         f"high = {high:,} (pause) and low = {low:,} (resume)",
@@ -104,7 +120,7 @@ stated = {
     consumer + "KafkaOffsetManager.java": [f"The default is {commit} seconds"],
     consumer + "KeyOrderedDispatcher.java": [f"cap (default {keys:,})"],
     consumer + "ProcessingMode.java": [f"cap (default {keys:,}"],
-    api + "Stream.java": [f"(default {keys:,} keys", f"Default {keys:,}.", f"The default is {poll}ms"],
+    api + "Stream.java": [f"(default {keys:,} keys", f"Default {keys:,}.", f"The default is {poll}ms", f"The default is {commit} seconds"],
     api + "MultiBuilder.java": [f"({keys:,})", f"default {poll}ms", f"default {commit} seconds"],
 }
 for file, phrases in stated.items():
