@@ -11,6 +11,7 @@
 #  5. docs/RUNBOOK.md names only things that exist: metrics with the type and labels they are
 #     exported with, log text, classes, headers, settings, health fields and headings. Its memory
 #     figures and record counts equal the ones the code and RetainedHeapTest have.
+#  6. AGENTS.md stays small, and the paths, modules, classes and members it names exist.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 fail=0
@@ -189,6 +190,48 @@ for row, names in rows.items():
             problems.append(f"'{row}' says {published} bytes, but {name} is {limits[name]}")
 
 print("\n".join(f"RUNBOOK: {p}" for p in problems), end="\n" if problems else "")
+sys.exit(1 if problems else 0)
+PY
+then
+  fail=1
+fi
+
+# --- 6. the agent instructions stay small and name only things that exist ------------------------
+if ! python3 - <<'PY'
+import pathlib, re, subprocess, sys
+
+LIMIT = 16_000  # bytes; the file is loaded into every agent session
+page = pathlib.Path("AGENTS.md").read_text()
+problems = []
+size = len(page.encode())
+if size > LIMIT:
+    problems.append(f"is {size:,} bytes, over the limit of {LIMIT:,}; move detail to Javadoc or docs/")
+
+tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.split("\n")
+source = "\n".join(pathlib.Path(f).read_text() for f in tracked if f.endswith((".java", ".kts")) and pathlib.Path(f).is_file())
+names = set(re.findall(r"\w+", source))
+code_blocks = "\n".join(re.findall(r"^```bash\n(.*?)^```", page, re.S | re.M))
+spans = re.findall(r"`([^`\n]+)`", re.sub(r"^```.*?^```", "", page, flags=re.S | re.M))
+# Names from the JDK, JUnit and Spotless, and one method the page says KPipe will not add.
+outside = {"StructuredTaskScope", "initializationError", "spotlessApply", "spotlessCheck", "isEnabled"}
+
+for path in {t for t in re.findall(r"[\w./-]+", "\n".join(spans) + code_blocks) if re.match(r"\.?/?(docs|scripts|benchmarks|lib|\.claude)/", t)}:
+    if not pathlib.Path(path).exists():
+        problems.append(f"no such path: {path}")
+for module, task in re.findall(r"(:[\w:-]+):(\w+)", code_blocks):
+    if not pathlib.Path(module.strip(":").replace(":", "/")).is_dir():
+        problems.append(f"no such module: {module}")
+for name in re.findall(r"--tests '\*(\w+)'", code_blocks):
+    if name not in names:
+        problems.append(f"no such test: {name}")
+for span in spans:
+    if re.search(r"[/=\[\\ ]", span):
+        continue  # a path, a command or a pattern
+    for word in re.findall(r"[A-Za-z]\w*", re.sub(r"\(.*\)", "", span)):
+        if re.search(r"[a-z][A-Z]", word) and word not in names and word not in outside:
+            problems.append(f"no such name in the code: {word} in `{span}`")
+
+print("\n".join(f"AGENTS.md: {p}" for p in sorted(set(problems))), end="\n" if problems else "")
 sys.exit(1 if problems else 0)
 PY
 then

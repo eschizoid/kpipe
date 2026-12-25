@@ -88,7 +88,7 @@ kpipe-test                         → consumer
 Two different notions of "transitive" are in play:
 
 - **Gradle/Maven transitivity** decides what jars land on your classpath/modulepath. Depending on `kpipe-api` brings the
-  consumer, producer, core, and metrics jars along.
+  consumer, producer, core, and tracing jars along.
 - **JPMS readability** (`requires transitive`) decides which module's types your code can _name_. The
   `io.github.eschizoid.kpipe` module (the `kpipe-api` jar) declares `requires transitive` on consumer, producer, and
   core, so requiring it makes those APIs readable too. Format modules are declared `requires static` — compile-only — so
