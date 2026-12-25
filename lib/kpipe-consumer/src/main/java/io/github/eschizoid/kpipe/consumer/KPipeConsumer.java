@@ -84,7 +84,8 @@ public class KPipeConsumer implements AutoCloseable {
   private final Consumer<byte[], byte[]> kafkaConsumer;
   private final Set<String> topics;
   private final Duration pollTimeout;
-  /// The consumer thread, set by that thread before it does anything else. Whoever changes
+  /// The consumer thread, set by that thread before it does anything else, and by [#start] once the
+  /// thread is started, so that a [#close] after `start()` always finds it. Whoever changes
   /// something the thread reads, such as the state, writes the change first and then reads this
   /// field. Either the field is set and the thread can be woken, or the thread has yet to run and
   /// sees the change.
@@ -598,12 +599,13 @@ public class KPipeConsumer implements AutoCloseable {
       if (isRunning()) {
         // From here on the consumer thread owns the teardown: it ends as soon as the state changes.
         startThread(thread);
+        consumerThread = thread;
       } else {
         abandonStart();
       }
     } catch (final Throwable e) {
       try {
-        // Starting the thread is the last step, so no consumer thread runs when a step failed.
+        // Starting the thread is the last step that can fail, so no consumer thread runs here.
         abandonStart();
       } catch (final Throwable suppressed) {
         e.addSuppressed(suppressed);
