@@ -28,11 +28,12 @@ loaded into every agent session. Put explanations of one class in its Javadoc an
 ./gradlew :lib:kpipe-consumer:test --tests '*StartCloseRaceTest'   # one test class of one module
 ./gradlew :lib:kpipe-consumer:compileFrayTestJava                  # Fray tests compile; they run in CI
 ./gradlew :benchmarks:compileJmhJava                               # benchmarks still compile
-./gradlew spotlessApply                                            # format, then read the diff
-./scripts/check-docs.sh && ./gradlew spotlessCheck                 # run both before a commit
+./gradlew spotlessCheck && ./scripts/check-docs.sh                 # run both before a commit
+./gradlew spotlessApply                                            # format; see Markdown below first
 ```
 
-- Test classes that need Docker fail with `initializationError` when it is not running. CI runs them.
+- Without Docker most broker tests are skipped and the build stays green, and a few fail with `initializationError`. A
+  green local run does not cover them. CI runs them all.
 - `frayTest` controls the thread schedule only on Linux x86-64, Windows x86-64 and macOS arm64. Elsewhere its self-check
   fails on purpose; see `docs/adr/running-fray-locally.md`.
 - When Spotless reports that Prettier failed, run Gradle with `env -u NODE_OPTIONS`. Spotless does not work in a linked
@@ -91,7 +92,8 @@ loaded into every agent session. Put explanations of one class in its Javadoc an
 - One scheduler thread serves every route's age flush and the circuit breaker's timer, so a sink that blocks there
   delays them all. In `SEQUENTIAL` mode a size flush runs on the consumer thread.
 - `Dispatcher` is sealed. A mode is added inside the library and has to pass the whole correctness suite.
-- Give every Kafka call that can block a `Duration`. The client's own default is 60 seconds.
+- Give a Kafka query on the poll path, such as `endOffsets`, a short `Duration`. The client's own default is 60 seconds,
+  and the whole consumer waits for it.
 - Copy `Properties` with `clone()`. `new Properties(parent)` only makes `parent` a fallback for `getProperty`.
 
 ## Code
@@ -108,6 +110,7 @@ loaded into every agent session. Put explanations of one class in its Javadoc an
 - No reflection. Add a package-private test seam.
 - Prove a fix: the new test has to fail without it.
 - Wait for a condition with `TestAwaits.pollUntil`, not for a fixed time.
+- A test of virtual-thread code starts real virtual threads.
 - Pick the suite by what can go wrong: Fray for interleavings, `*MemoryOrderingTest` on arm64 for a missing `volatile`,
   jqwik for the offset math, Testcontainers for Kafka's own behaviour, the soak for leaks.
 - `kpipe-test` runs a real consumer over a `MockConsumer`. `CapturingSink` has no assertion methods on purpose.
@@ -122,7 +125,10 @@ loaded into every agent session. Put explanations of one class in its Javadoc an
   `DefaultStream` and `MultiBuilder`. Keep it on the builder alone only when it is a deliberate escape hatch. Update the
   table in `docs/ESCAPE-HATCHES.md` either way.
 - A new operator goes in `Pipeline.Builder`, `Stream` and `DefaultStream`, and in `TestStream.Builder`.
-- Every fluent method returns a new instance, so streams branched from one root do not affect each other.
+- Every method of `Stream` and `ConsumerSettings` returns a new instance, so streams branched from one root do not affect
+  each other. The builders change themselves.
+- A built `Pipeline` holds no state and no counters, so one instance can serve several consumers.
+- Update `docs/VERSIONING.md` when the public surface moves.
 - Every package is exported, so package-private is the only internal boundary. No package may be split across modules.
 - Formats are opt-in: `kpipe-api` uses `requires static` for them. OpenTelemetry stays in `kpipe-otel`, and Confluent's
   Protobuf compiler stays in `kpipe-format-protobuf-confluent`, found through `ServiceLoader`.

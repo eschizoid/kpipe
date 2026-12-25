@@ -11,7 +11,8 @@
 #  5. docs/RUNBOOK.md names only things that exist: metrics with the type and labels they are
 #     exported with, log text, classes, headers, settings, health fields and headings. Its memory
 #     figures and record counts equal the ones the code and RetainedHeapTest have.
-#  6. AGENTS.md stays small, and the paths, modules, classes and members it names exist.
+#  6. AGENTS.md stays small. The paths and modules it names exist, and every class or member it puts
+#     in backticks is a name the code uses.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 fail=0
@@ -209,26 +210,32 @@ if size > LIMIT:
 
 tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.split("\n")
 source = "\n".join(pathlib.Path(f).read_text() for f in tracked if f.endswith((".java", ".kts")) and pathlib.Path(f).is_file())
-names = set(re.findall(r"\w+", source))
-code_blocks = "\n".join(re.findall(r"^```bash\n(.*?)^```", page, re.S | re.M))
+# Comments keep names of things that are gone, so they do not count.
+names = set(re.findall(r"\w+", re.sub(r"(?m)^\s*//.*$", "", source)))
+commands = "\n".join(re.findall(r"^```bash\n(.*?)^```", page, re.S | re.M))
 spans = re.findall(r"`([^`\n]+)`", re.sub(r"^```.*?^```", "", page, flags=re.S | re.M))
-# Names from the JDK, JUnit and Spotless, and one method the page says KPipe will not add.
-outside = {"StructuredTaskScope", "initializationError", "spotlessApply", "spotlessCheck", "isEnabled"}
+# Names that need not be in the sources: what a rule forbids, what it recommends from the JDK, and
+# names from JUnit, Spotless and GitHub.
+outside = {
+    "ThreadLocal", "StructuredTaskScope", "ConcurrentHashMap", "computeIfPresent", "compareAndSet", "isEmpty", "remove",
+    "InterruptedException", "InterruptException", "AtomicLong", "Function", "getProperty", "strict", "lenient",
+    "isEnabled", "initializationError", "spotlessApply", "spotlessCheck", "Benchmarks",
+}
 
-for path in {t for t in re.findall(r"[\w./-]+", "\n".join(spans) + code_blocks) if re.match(r"\.?/?(docs|scripts|benchmarks|lib|\.claude)/", t)}:
+for path in set(re.findall(r"(?<![\w./-])\.?/?(?:docs|scripts|benchmarks|lib|examples|\.claude|\.github)/[\w./-]*", "\n".join([*spans, commands]))):
     if not pathlib.Path(path).exists():
         problems.append(f"no such path: {path}")
-for module, task in re.findall(r"(:[\w:-]+):(\w+)", code_blocks):
+for module, task in re.findall(r"(:[\w:-]+):(\w+)", commands):
     if not pathlib.Path(module.strip(":").replace(":", "/")).is_dir():
         problems.append(f"no such module: {module}")
-for name in re.findall(r"--tests '\*(\w+)'", code_blocks):
+for name in re.findall(r"--tests '\*(\w+)'", commands):
     if name not in names:
         problems.append(f"no such test: {name}")
 for span in spans:
-    if re.search(r"[/=\[\\ ]", span):
-        continue  # a path, a command or a pattern
-    for word in re.findall(r"[A-Za-z]\w*", re.sub(r"\(.*\)", "", span)):
-        if re.search(r"[a-z][A-Z]", word) and word not in names and word not in outside:
+    if re.search(r"[/=\\ ]|^[^\w@]+|-", span):
+        continue  # a path, a command, a pattern or a module
+    for word in re.findall(r"[A-Za-z]\w+", re.sub(r"\(.*\)", "", span)):
+        if word not in names and word not in outside:
             problems.append(f"no such name in the code: {word} in `{span}`")
 
 print("\n".join(f"AGENTS.md: {p}" for p in sorted(set(problems))), end="\n" if problems else "")
