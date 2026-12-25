@@ -125,8 +125,8 @@ loaded into every agent session. Put explanations of one class in its Javadoc an
   `DefaultStream` and `MultiBuilder`. Keep it on the builder alone only when it is a deliberate escape hatch. Update the
   table in `docs/ESCAPE-HATCHES.md` either way.
 - A new operator goes in `Pipeline.Builder`, `Stream` and `DefaultStream`, and in `TestStream.Builder`.
-- Every method of `Stream` and `ConsumerSettings` returns a new instance, so streams branched from one root do not affect
-  each other. The builders change themselves.
+- Every method of `Stream` and `ConsumerSettings` returns a new instance, so streams branched from one root do not
+  affect each other. The builders change themselves.
 - A built `Pipeline` holds no state and no counters, so one instance can serve several consumers.
 - Update `docs/VERSIONING.md` when the public surface moves.
 - Every package is exported, so package-private is the only internal boundary. No package may be split across modules.
