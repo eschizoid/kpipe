@@ -84,7 +84,11 @@ public class KPipeConsumer implements AutoCloseable {
   private final Consumer<byte[], byte[]> kafkaConsumer;
   private final Set<String> topics;
   private final Duration pollTimeout;
-  private final AtomicReference<Thread> consumerThread = new AtomicReference<>();
+  /// The consumer thread, set by that thread before it does anything else. Whoever changes
+  /// something the thread reads, such as the state, writes the change first and then reads this
+  /// field. Either the field is set and the thread can be woken, or the thread has yet to run and
+  /// sees the change.
+  private volatile Thread consumerThread;
   /// The thread running [#start], until the consumer thread takes over or the start is abandoned.
   private volatile Thread startingThread;
   private final Duration waitForMessagesTimeout;
@@ -592,20 +596,15 @@ public class KPipeConsumer implements AutoCloseable {
       startParts();
       final var thread = consumerThread();
       if (isRunning()) {
-        // The consumer thread now owns the teardown: it ends as soon as the state changes.
+        // From here on the consumer thread owns the teardown: it ends as soon as the state changes.
         startThread(thread);
-        consumerThread.set(thread);
-        // A wake-up or a close() that came before the line above had no thread to wake. The
-        // consumer thread re-checks its state when it wakes, so an extra wake-up does no harm.
-        if (isRunning()) LockSupport.unpark(thread);
-        else wakePollLoop(thread);
       } else {
         abandonStart();
       }
     } catch (final Throwable e) {
       try {
-        // A consumer thread that runs takes everything down itself.
-        if (consumerThread.get() == null) abandonStart();
+        // Starting the thread is the last step, so no consumer thread runs when a step failed.
+        abandonStart();
       } catch (final Throwable suppressed) {
         e.addSuppressed(suppressed);
       }
@@ -616,7 +615,8 @@ public class KPipeConsumer implements AutoCloseable {
     if (isRunning()) LOGGER.log(Level.INFO, "Consumer started for topics {0}", topics);
   }
 
-  /// Test seam: a test overrides it to let the consumer thread run before [#start] publishes it.
+  /// Test seam: a test overrides it to let the consumer thread run while [#start] has yet to
+  /// return.
   void startThread(final Thread thread) {
     thread.start();
   }
@@ -648,6 +648,7 @@ public class KPipeConsumer implements AutoCloseable {
       .name("kafka-consumer-%s-%s".formatted(threadLabel, UUID.randomUUID().toString().substring(0, 8)))
       .uncaughtExceptionHandler((t, e) -> LOGGER.log(Level.ERROR, "Uncaught exception in thread " + t.getName(), e))
       .unstarted(() -> {
+        consumerThread = Thread.currentThread();
         try {
           while (isRunning()) {
             processCommands();
@@ -787,8 +788,7 @@ public class KPipeConsumer implements AutoCloseable {
   /// and `pausingOnAssign` pauses the partitions as they are assigned, so the consumer starts
   /// paused.
   private void wakeConsumerThread() {
-    final var thread = consumerThread.get();
-    if (thread != null) LockSupport.unpark(thread);
+    LockSupport.unpark(consumerThread);
   }
 
   /// Drains the command queue on the consumer thread. Commands are the only mechanism by which
@@ -1002,7 +1002,7 @@ public class KPipeConsumer implements AutoCloseable {
       closeNeverStarted();
       return;
     }
-    if (!transitionToClosing() || consumerThread.get() == null) {
+    if (!transitionToClosing() || consumerThread == null) {
       awaitTeardownInProgress();
       return;
     }
@@ -1020,7 +1020,7 @@ public class KPipeConsumer implements AutoCloseable {
   /// that does the teardown it returns at once.
   private void awaitTeardownInProgress() {
     final var current = Thread.currentThread();
-    if (state.get() != ConsumerState.CLOSING || consumerThread.get() == current || startingThread == current) return;
+    if (state.get() != ConsumerState.CLOSING || consumerThread == current || startingThread == current) return;
     final var starting = startingThread != null;
     final var budget = starting ? threadTerminationTimeout : waitForMessagesTimeout.plus(threadTerminationTimeout);
     try {
@@ -1055,13 +1055,22 @@ public class KPipeConsumer implements AutoCloseable {
   /// consumer thread can drop its pending count and let `close()` proceed promptly instead of
   /// spinning past `threadTerminationTimeout`.
   private void initiateShutdown() {
-    if (offsetManager != null) offsetManager.signalClosing();
+    signalOffsetManager();
     stopMetricsLogThread();
     commandQueue.offer(new ConsumerCommand.Close());
     dispatcher.signalShutdown();
     if (waitForMessagesTimeout.toMillis() > 0 && dispatcher.drainableCount() > 0) {
       LOGGER.log(Level.INFO, "Waiting for {0} dispatched records to complete", dispatcher.drainableCount());
       awaitDispatchIdle(waitForMessagesTimeout);
+    }
+  }
+
+  /// A manager that throws here must not keep the consumer thread from being woken and joined.
+  private void signalOffsetManager() {
+    try {
+      if (offsetManager != null) offsetManager.signalClosing();
+    } catch (final Exception e) {
+      LOGGER.log(Level.WARNING, "OffsetManager.signalClosing threw", e);
     }
   }
 
@@ -1080,7 +1089,7 @@ public class KPipeConsumer implements AutoCloseable {
   /// @return `true` if the thread terminated; `false` if the join timed out and the thread is
   ///     still alive — caller must NOT tear down resources in that case (use-after-close hazard).
   private boolean waitForConsumerThreadToJoin() {
-    final var thread = consumerThread.get();
+    final var thread = consumerThread;
     wakePollLoop(thread);
 
     if (thread != null && thread.isAlive()) {
@@ -1306,10 +1315,7 @@ public class KPipeConsumer implements AutoCloseable {
   /// release yet. The unpark is a permit, so one that lands before the consumer thread
   /// parks still ends that park.
   private void wakeIfBackpressureDrained() {
-    if (backpressureNeedsThePollLoop()) {
-      final var thread = consumerThread.get();
-      if (thread != null) LockSupport.unpark(thread);
-    }
+    if (backpressureNeedsThePollLoop()) wakeConsumerThread();
   }
 
   /// Waits out an in-flight backpressure hold, or a circuit-breaker probe, then polls without

@@ -76,10 +76,10 @@ class BackpressureReleaseLatencyTest {
     }
   }
 
-  /// The consumer thread can pause, park and have its load drained before `start()` has published
-  /// it. The record that drains the load then finds no thread to wake.
+  /// The consumer thread can pause, park and have its load drained before `start()` returns. The
+  /// record that drains the load has to find the thread to wake.
   @Test
-  void aLoadThatDrainsBeforeStartPublishesTheThreadStillResumesAtOnce() throws InterruptedException {
+  void aLoadThatDrainsBeforeStartReturnsStillResumesAtOnce() throws InterruptedException {
     final var mockConsumer = brokerLikeConsumer();
     final var processed = new AtomicInteger();
     final var release = new CountDownLatch(1);
