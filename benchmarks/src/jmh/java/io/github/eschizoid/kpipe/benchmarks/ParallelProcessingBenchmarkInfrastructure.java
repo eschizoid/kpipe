@@ -81,7 +81,7 @@ import reactor.kafka.receiver.internals.ConsumerFactory;
 /// their contexts build it early and hand it over when they subscribe.
 public final class ParallelProcessingBenchmarkInfrastructure {
 
-  static final String TOPIC = "benchmark-topic";
+  static final String TOPIC = System.getProperty("probe.bootstrap") == null ? "benchmark-topic" : "benchmark-topic-" + UUID.randomUUID();
 
   /// Default number of records seeded per trial. 25k pushes the harness into the steady-state
   /// regime where group-join and first-poll cost are statistically small but the run still
@@ -954,6 +954,7 @@ public final class ParallelProcessingBenchmarkInfrastructure {
     private KafkaContainer container;
 
     void start() {
+      if (System.getProperty("probe.bootstrap") != null) return;
       container = new KafkaContainer(KAFKA_IMAGE)
         .withEnv("KAFKA_AUTO_CREATE_TOPICS_ENABLE", "true")
         .withEnv("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
@@ -972,7 +973,10 @@ public final class ParallelProcessingBenchmarkInfrastructure {
 
     Properties getClientProperties() {
       final var props = new Properties();
-      props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, container.getBootstrapServers());
+      props.put(
+        ProducerConfig.BOOTSTRAP_SERVERS_CONFIG,
+        container == null ? System.getProperty("probe.bootstrap") : container.getBootstrapServers()
+      );
       return props;
     }
 
