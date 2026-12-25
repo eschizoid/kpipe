@@ -13,7 +13,8 @@ import org.apache.kafka.common.TopicPartition;
 /// stack, with one compare-and-set. Whoever holds this object's monitor takes the whole stack at
 /// once and removes its offsets from [#pending]. Every reader does so first, and [#track] does so
 /// once every [#TRACKS_PER_DRAIN] records of this partition. The stack therefore holds at most the
-/// offsets that were pending after the last drain and those tracked since, plus repeated marks.
+/// offsets that were pending after the last drain and those tracked since, plus
+/// repeated marks and late ones from an earlier assignment.
 ///
 /// **An offset on the stack still counts as pending** until the stack is taken. The window can
 /// therefore hold more than is being processed, but a reading takes the stack first and never
