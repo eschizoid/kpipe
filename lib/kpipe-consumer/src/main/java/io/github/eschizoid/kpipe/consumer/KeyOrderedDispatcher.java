@@ -155,8 +155,8 @@ final class KeyOrderedDispatcher implements Dispatcher {
     final Runnable onComplete
   ) {
     // No `if (closed) return` early-exit here — that would orphan records mid-batch
-    // (TrackOffset already enqueued in KPipeConsumer.processRecords, but no
-    // MarkOffsetProcessed since we skipped). The `closed` flag is checked ONLY inside the
+    // (their offsets are already tracked by KPipeConsumer.processRecords, and a skipped record
+    // is never marked). The `closed` flag is checked ONLY inside the
     // saturation stall-loop in reserveCapacity, so a normally-arriving dispatch always
     // enqueues its task and lets the worker drain it.
     final var key = normalizeKey(record.key());

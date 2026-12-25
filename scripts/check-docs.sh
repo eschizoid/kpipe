@@ -11,6 +11,8 @@
 #  5. docs/RUNBOOK.md names only things that exist: metrics with the type and labels they are
 #     exported with, log text, classes, headers, settings, health fields and headings. Its memory
 #     figures and record counts equal the ones the code and RetainedHeapTest have.
+#  6. AGENTS.md stays small. The paths and modules it names exist, and every class or member it puts
+#     in backticks is a name the code uses.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 fail=0
@@ -189,6 +191,54 @@ for row, names in rows.items():
             problems.append(f"'{row}' says {published} bytes, but {name} is {limits[name]}")
 
 print("\n".join(f"RUNBOOK: {p}" for p in problems), end="\n" if problems else "")
+sys.exit(1 if problems else 0)
+PY
+then
+  fail=1
+fi
+
+# --- 6. the agent instructions stay small and name only things that exist ------------------------
+if ! python3 - <<'PY'
+import pathlib, re, subprocess, sys
+
+LIMIT = 16_000  # bytes; the file is loaded into every agent session
+page = pathlib.Path("AGENTS.md").read_text()
+problems = []
+size = len(page.encode())
+if size > LIMIT:
+    problems.append(f"is {size:,} bytes, over the limit of {LIMIT:,}; move detail to Javadoc or docs/")
+
+tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.split("\n")
+source = "\n".join(pathlib.Path(f).read_text() for f in tracked if f.endswith((".java", ".kts")) and pathlib.Path(f).is_file())
+# Comments keep names of things that are gone, so they do not count.
+names = set(re.findall(r"\w+", re.sub(r"(?m)^\s*//.*$", "", source)))
+commands = "\n".join(re.findall(r"^```bash\n(.*?)^```", page, re.S | re.M))
+spans = re.findall(r"`([^`\n]+)`", re.sub(r"^```.*?^```", "", page, flags=re.S | re.M))
+# Names that need not be in the sources: what a rule forbids, what it recommends from the JDK, and
+# names from JUnit, Spotless and GitHub.
+outside = {
+    "ThreadLocal", "StructuredTaskScope", "ConcurrentHashMap", "computeIfPresent", "compareAndSet", "isEmpty", "remove",
+    "InterruptedException", "InterruptException", "AtomicLong", "Function", "getProperty", "strict", "lenient",
+    "isEnabled", "initializationError", "spotlessApply", "spotlessCheck", "Benchmarks",
+}
+
+for path in set(re.findall(r"(?<![\w./-])\.?/?(?:docs|scripts|benchmarks|lib|examples|\.claude|\.github)/[\w./-]*", "\n".join([*spans, commands]))):
+    if not pathlib.Path(path).exists():
+        problems.append(f"no such path: {path}")
+for module, task in re.findall(r"(:[\w:-]+):(\w+)", commands):
+    if not pathlib.Path(module.strip(":").replace(":", "/")).is_dir():
+        problems.append(f"no such module: {module}")
+for name in re.findall(r"--tests '\*(\w+)'", commands):
+    if name not in names:
+        problems.append(f"no such test: {name}")
+for span in spans:
+    if re.search(r"[/=\\ ]|^[^\w@]+|-", span):
+        continue  # a path, a command, a pattern or a module
+    for word in re.findall(r"[A-Za-z]\w+", re.sub(r"\(.*\)", "", span)):
+        if word not in names and word not in outside:
+            problems.append(f"no such name in the code: {word} in `{span}`")
+
+print("\n".join(f"AGENTS.md: {p}" for p in sorted(set(problems))), end="\n" if problems else "")
 sys.exit(1 if problems else 0)
 PY
 then

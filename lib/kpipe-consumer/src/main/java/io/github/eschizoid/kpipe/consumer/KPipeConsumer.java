@@ -983,7 +983,7 @@ public class KPipeConsumer implements AutoCloseable {
   ///    and only for `threadTerminationTimeout`, because no record is in flight. Called by code
   ///    that `start()` runs, on its thread, it returns at once.
   ///
-  /// The consumer thread's own finally (in [#start]) mirrors path 2's teardown when it
+  /// The consumer thread's own finally (in [#consumerThread()]) mirrors path 2's teardown when it
   /// self-terminates (uncaught throw, internal error). All terminal paths CAS-guard
   /// [#releaseConstructedResources] so resources are freed exactly once regardless of which
   /// path runs first.
@@ -1102,9 +1102,9 @@ public class KPipeConsumer implements AutoCloseable {
   }
 
   /// Idempotent finalizer for path 2 of [#close]. On the normal path the consumer thread's own
-  /// finally has already run [#releaseConstructedResources] (which closes `kafkaConsumer` and
-  /// removes the shutdown hook) + state=CLOSED + countDown; this is the safety net for a thread
-  /// whose finally did not get that far. CAS guards inside `releaseConstructedResources` and on
+  /// finally has already run [#releaseConstructedResources], closed `kafkaConsumer`, set the state
+  /// to `CLOSED` and released the latch; this is the safety net for a thread whose finally did not
+  /// get that far. CAS guards inside `releaseConstructedResources` and on
   /// the latch keep the double-invoke safe.
   private void finalizeAfterThreadJoined() {
     releaseConstructedResources();
