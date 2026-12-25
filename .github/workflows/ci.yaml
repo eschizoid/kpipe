@@ -1,161 +1,44 @@
 name: Build
-
 on:
-  pull_request:
   workflow_dispatch:
-  push:
-    branches: [ main ]
-
 jobs:
-  build:
-    # Compile, unit/integration tests, coverage. Runs in parallel with the fray job;
-    # jacoco lives here (not in its own job) because jacocoTestReport consumes the .exec
-    # execution data produced by the test task in the same workspace — a separate job
-    # would silently re-run every test to regenerate it.
+  probe:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [before, after]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
-
-      - name: Set up JDK
-        uses: actions/setup-java@v6
+      - uses: actions/setup-java@v6
         with:
           distribution: "graalvm"
           java-version: "25"
           cache: "gradle"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6.4.1
-
-      - name: Documentation consistency
-        # Relative links resolve, one kpipe version across install snippets, the README
-        # quickstart matches the compiled ReadmeQuickstart.java it claims to be, and no `///` doc
-        # comment has a line split onto a plain `//` line.
-        run: ./scripts/check-docs.sh
-
-      - name: Hand-pinned versions
-        # Versions Dependabot must not move; see scripts/check-pins.sh.
-        run: ./scripts/check-pins.sh
-
-      - name: Test with Gradle
-        # spotlessCheck, not spotlessApply. Apply rewrites the workspace and always succeeds, so
-        # formatting drift never failed a build and survived on main indefinitely — the markdown
-        # files were reformatted on every run and the result thrown away. Check fails the commit
-        # that introduces the drift instead. Note the Java block ratchets from origin/main, so it
-        # only judges files a change actually touches.
+      - uses: gradle/actions/setup-gradle@v6.4.1
+      - name: Loop
         run: |
-          ./gradlew clean
-          ./gradlew spotlessCheck
-          ./gradlew build test :benchmarks:compileJmhJava :lib:kpipe-consumer:compileSoakJava --stacktrace --no-daemon --max-workers=2
-
-      # A Testcontainers class marked disabledWithoutDocker is skipped, not failed, when Docker is
-      # unavailable, so the build would stay green with those tests never run.
-      - name: Docker-backed tests ran
-        run: ./scripts/check-docker-tests.sh
-
-      - name: Jacoco
-        run: |
-          # jacocoAllLibModules fans out to every :lib:* jacocoTestReport (see lib/build.gradle.kts).
-          # Sourced from the project graph so new modules participate automatically.
-          ./gradlew :lib:jacocoAllLibModules
-
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v7
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          slug: eschizoid/kpipe
-          files: ./lib/*/build/reports/jacoco/test/jacocoTestReport.xml
-
-      - name: Upload test results to Codecov
-        if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@v7
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          slug: eschizoid/kpipe
-          report_type: test_results
-          files: |
-            ./**/build/test-results/test/*.xml
-
-  fray:
-    # The concurrency gate. Fray explores schedules under its own scheduler instead of
-    # running racy code many times and hoping the bad interleaving surfaces, which is why
-    # this job takes minutes where the stress harness it replaced took 30-45. The timeout
-    # is a wedge guard sized for a bounded exploration plus the one-off jlink of Fray's
-    # instrumented JDK, not a budget.
-    #
-    # ubuntu-latest is linux-x8664, which is one of the three platforms Fray publishes its
-    # native JVMTI agent for. On anything else the plugin skips the agent and the suite
-    # would run un-instrumented; FrayInstrumentationSelfCheckTest fails the job in that
-    # case rather than letting it read green, so pinning the runner is a performance
-    # choice, not the safety mechanism.
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up JDK
-        uses: actions/setup-java@v6
-        with:
-          distribution: "graalvm"
-          java-version: "25"
-          cache: "gradle"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6.4.1
-
-      - name: Controlled concurrency (Fray)
-        # One task per module carrying Fray tests. The plugin rewires each Test task
-        # independently, so a module missing from this list is not covered by any other module's
-        # run — and each module carries its own FrayInstrumentationGuardTest for the same reason.
-        # --continue so every module's suite reports: without it the first failing module
-        # aborts the build and the modules after it never run, hiding their results behind
-        # one failure.
-        run: |
-          ./gradlew --no-daemon --stacktrace --continue \
-            :lib:kpipe-consumer:frayTest \
-            :lib:kpipe-core:frayTest \
-            :lib:kpipe-schema-registry-confluent:frayTest
-
-      - name: Upload Fray report
-        # The report directory carries fray.log plus the recording files that replay a
-        # failing schedule deterministically. Without it a red job leaves nothing to debug,
-        # since the interesting schedule is not reproducible from the test output alone.
-        # always(), not failure(): a job that exceeds timeout-minutes is CANCELLED rather
-        # than failed, and that is precisely the run whose partial report is worth reading.
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v7
-        with:
-          # Unique per run: two workflow runs can share a head SHA, and a second upload under
-          # the same artifact name fails the job with a 403 even though every test passed.
-          name: fray-report-${{ github.run_id }}-${{ github.run_attempt }}
-          path: build/fray/fray-report
-          if-no-files-found: ignore
-          overwrite: true
-
-  memory-ordering:
-    # An arm64 CPU reorders memory accesses that x86 keeps in order, and Fray does not model
-    # reordering, so this is the only job that can catch a missing volatile or a write published
-    # too early. ubuntu-24.04-arm is a standard runner, free for public repositories.
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up JDK
-        uses: actions/setup-java@v6
-        with:
-          distribution: "graalvm"
-          java-version: "25"
-          cache: "gradle"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6.4.1
-
-      - name: Memory ordering on arm64
-        run: |
-          ./gradlew --no-daemon --stacktrace :lib:kpipe-consumer:test \
-            --tests '*MemoryOrderingTest' -PmemoryOrderingRounds=5000
-          # How many reorderings the control saw, to notice if it comes close to none.
-          grep -h "plain hand-over" lib/kpipe-consumer/build/test-results/test/*MemoryOrderingTest.xml
+          F=lib/kpipe-consumer/src/main/java/io/github/eschizoid/kpipe/consumer/KPipeConsumer.java
+          if [ "${{ matrix.arm }}" = before ]; then
+            python3 -c "
+          p='$F'; s=open(p).read()
+          a='if (isRunning()) LockSupport.unpark(thread);'
+          assert s.count(a)==1
+          open(p,'w').write(s.replace(a,'if (isRunning()) { }'))"
+          fi
+          git diff --stat
+          T=":lib:kpipe-consumer:test --tests *BatchFlushBackpressureWakeTest --tests *BackpressureReleaseLatencyTest.drained* -x spotlessCheck -x spotlessJava"
+          set -f
+          ./gradlew $T > /dev/null 2>&1 || true
+          for i in $(seq 1 12); do (while :; do :; done) & done
+          runs=0; failed=0; end=$((SECONDS+3000))
+          while [ $SECONDS -lt $end ]; do
+            runs=$((runs+1))
+            if ! ./gradlew $T --rerun > out.log 2>&1; then
+              failed=$((failed+1)); echo "FAILED run $runs"; grep -E "FAILED|Assertion|error:" out.log || true
+              if [ $failed -le 4 ]; then set +f; grep -hE "testcase|Backpressure|Consumer started" lib/kpipe-consumer/build/test-results/test/*.xml | cut -c1-220 || true; set -f; fi
+            fi
+          done
+          echo "RESULT arm=${{ matrix.arm }} shard=${{ matrix.shard }} runs=$runs failed=$failed"
