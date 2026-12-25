@@ -312,6 +312,7 @@ public class KafkaTimelineProbe {
         )
         .withProcessingMode(mode());
       if (neverPauses()) builder.withBackpressure(1_000_000, 999_000);
+      if (lowWatermark() > 0) builder.withBackpressure(BackpressureController.DEFAULT_HIGH_WATERMARK, lowWatermark());
       System.setProperty("kpipe.probe.platformConsumer", Boolean.toString(platformThread()));
       System.setProperty("kpipe.probe.bare", Boolean.toString(bare()));
       System.setProperty("kpipe.probe.mode", probeMode());
@@ -332,6 +333,10 @@ public class KafkaTimelineProbe {
 
     String probeMode() {
       return "";
+    }
+
+    long lowWatermark() {
+      return 0;
     }
 
     void start() {
@@ -511,6 +516,48 @@ public class KafkaTimelineProbe {
   @Benchmark
   @OperationsPerInvocation(TARGET_MESSAGES)
   public void kpipeKeyOrdered(final KpipeKeyOrdered arm) {
+    arm.start();
+    arm.await();
+  }
+
+  @State(Scope.Thread)
+  public static class KpipeLow9500 extends KpipeParallel {
+
+    @Override
+    String name() {
+      return "kpipeLow9500";
+    }
+
+    @Override
+    long lowWatermark() {
+      return 9_500;
+    }
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(TARGET_MESSAGES)
+  public void kpipeLow9500(final KpipeLow9500 arm) {
+    arm.start();
+    arm.await();
+  }
+
+  @State(Scope.Thread)
+  public static class KpipeKeyOrderedLow9500 extends KpipeKeyOrdered {
+
+    @Override
+    String name() {
+      return "kpipeKeyOrderedLow9500";
+    }
+
+    @Override
+    long lowWatermark() {
+      return 9_500;
+    }
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(TARGET_MESSAGES)
+  public void kpipeKeyOrderedLow9500(final KpipeKeyOrderedLow9500 arm) {
     arm.start();
     arm.await();
   }
