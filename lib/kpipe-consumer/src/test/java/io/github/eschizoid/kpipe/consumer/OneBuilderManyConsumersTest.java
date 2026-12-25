@@ -1,0 +1,134 @@
+package io.github.eschizoid.kpipe.consumer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.github.eschizoid.kpipe.sink.BatchPolicy;
+import io.github.eschizoid.kpipe.sink.BatchSink;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.clients.consumer.MockConsumer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.TopicPartition;
+import org.junit.jupiter.api.Test;
+
+/// Consumers built from one builder share its settings and nothing else.
+class OneBuilderManyConsumersTest {
+
+  private static final String TOPIC = "orders";
+  private static final TopicPartition PARTITION = new TopicPartition(TOPIC, 0);
+  private static final Duration WAIT = Duration.ofSeconds(20);
+
+  @Test
+  void closingOneConsumerLeavesTheOtherRunning() throws InterruptedException {
+    final var kafkas = new ArrayList<CountingConsumer>();
+    final var builder = builder(kafkas).withTopic(TOPIC).withPipeline(TestPipelines.identity());
+
+    try (final var first = builder.build(); final var second = builder.build()) {
+      first.start();
+      second.start();
+      first.close();
+
+      pollsAgain(kafkas.get(1));
+      assertTrue(second.health().running());
+      assertFalse(kafkas.get(1).closed());
+    }
+  }
+
+  @Test
+  void aCommitRunsOnTheKafkaConsumerItWasRequestedFor() throws Exception {
+    final var kafkas = new ArrayList<CountingConsumer>();
+    final var executors = new ArrayList<CommitExecutor>();
+    final var builder = builder(kafkas).withTopic(TOPIC).withPipeline(TestPipelines.identity());
+    builder.withOffsetManagerProvider(kafka -> {
+      final var executor = builder.getCommitExecutor();
+      executors.add(executor);
+      return KafkaOffsetManager.builder(kafka).withCommitExecutor(executor).build();
+    });
+
+    try (final var first = builder.build(); final var second = builder.build()) {
+      second.start();
+      final var committed = executors.getFirst().commit(() -> Map.of(PARTITION, new OffsetAndMetadata(7)));
+      pollsAgain(kafkas.get(1));
+      assertFalse(committed.isDone(), "the first consumer has not started, so nothing can commit for it");
+
+      first.start();
+      assertTrue(committed.get(WAIT.toSeconds(), TimeUnit.SECONDS));
+      assertEquals(7L, kafkas.get(0).committed(Set.of(PARTITION)).get(PARTITION).offset());
+      assertTrue(kafkas.get(1).committed(Set.of(PARTITION)).isEmpty());
+    }
+  }
+
+  @Test
+  void aBuilderWithAPipelinePerTopicBuildsAgain() {
+    final var builder = builder(new ArrayList<>()).withPipelines(Map.of(TOPIC, TestPipelines.identity()));
+
+    try (final var _ = builder.build(); final var second = builder.build()) {
+      assertFalse(second.health().running());
+    }
+  }
+
+  @Test
+  void aBuilderWithARegularAndABatchRouteBuildsAgain() {
+    final var builder = builder(new ArrayList<>())
+      .withTopic(TOPIC)
+      .withPipeline(TestPipelines.identity())
+      .withBatchPipeline("audit", TestPipelines.identity(), BatchSink.ofVoid(_ -> {}), BatchPolicy.ofSize(3));
+
+    try (final var _ = builder.build(); final var second = builder.build()) {
+      assertFalse(second.health().running());
+    }
+  }
+
+  /// Waits until a poll has started and ended since the call, so every command queued before the
+  /// call has been seen by the consumer that polls `kafka`.
+  private static void pollsAgain(final CountingConsumer kafka) throws InterruptedException {
+    final var before = kafka.polls.get();
+    TestAwaits.pollUntil(() -> kafka.polls.get() >= before + 3, WAIT, "the consumer keeps polling");
+  }
+
+  private static KPipeConsumerBuilder builder(final List<CountingConsumer> kafkas) {
+    final var props = new Properties();
+    props.put("bootstrap.servers", "localhost:9092");
+    props.put("group.id", "one-builder");
+    return KPipeConsumer.builder()
+      .withProperties(props)
+      .withPollTimeout(Duration.ofMillis(5))
+      .withConsumer(() -> {
+        final var kafka = new CountingConsumer();
+        kafkas.add(kafka);
+        return kafka;
+      });
+  }
+
+  /// Counts its polls. Assigned by hand, so it needs no rebalance.
+  private static final class CountingConsumer extends MockConsumer<byte[], byte[]> {
+
+    final AtomicInteger polls = new AtomicInteger();
+
+    CountingConsumer() {
+      super("earliest");
+      assign(List.of(PARTITION));
+      updateBeginningOffsets(Map.of(PARTITION, 0L));
+    }
+
+    @Override
+    public synchronized void subscribe(final Collection<String> topics, final ConsumerRebalanceListener listener) {}
+
+    @Override
+    public synchronized ConsumerRecords<byte[], byte[]> poll(final Duration timeout) {
+      polls.incrementAndGet();
+      return super.poll(timeout);
+    }
+  }
+}

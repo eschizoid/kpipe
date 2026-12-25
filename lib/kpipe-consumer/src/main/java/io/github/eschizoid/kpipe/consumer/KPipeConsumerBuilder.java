@@ -351,10 +351,10 @@ public final class KPipeConsumerBuilder {
     return this;
   }
 
-  /// Sets a custom command queue for the consumer.
+  /// Sets the command queue of the next consumer this builder builds.
   ///
-  /// A command queue is auto-created in the builder, so most users do not need to call this
-  /// method — it is a test seam for observing or injecting [ConsumerCommand]s.
+  /// Every consumer gets a queue of its own, so most users do not need to call this method. It is
+  /// a test seam for observing or injecting [ConsumerCommand]s.
   ///
   /// @param commandQueue the queue to use for consumer commands
   /// @return this KPipeConsumerBuilder instance for method chaining
@@ -363,13 +363,14 @@ public final class KPipeConsumerBuilder {
     return this;
   }
 
-  /// Returns a [CommitExecutor] that runs commits on the consumer thread of the consumer this
-  /// builder will build. Requests enqueue onto the builder's command queue; the consumer drains
-  /// them in `processCommands()` and completes each request's future with the `commitSync`
-  /// outcome. Requests submitted before the consumer starts simply wait in the queue.
+  /// Returns a [CommitExecutor] that runs commits on the consumer thread of the consumer being
+  /// built, or of the next one this builder builds. Requests enqueue onto that consumer's command
+  /// queue; the consumer drains them in `processCommands()` and completes each request's future
+  /// with the `commitSync` outcome. Requests submitted before the consumer starts simply wait in
+  /// the queue.
   ///
-  /// Intended for use inside an [#withOffsetManagerProvider] lambda, so an externally
-  /// constructed [KafkaOffsetManager] commits through the same consumer thread:
+  /// Call it inside an [#withOffsetManagerProvider] lambda, which runs once per consumer, so an
+  /// externally constructed [KafkaOffsetManager] commits through its own consumer's thread:
   ///
   /// ```java
   /// builder.withOffsetManagerProvider(consumer ->
@@ -378,12 +379,13 @@ public final class KPipeConsumerBuilder {
   ///         .build());
   /// ```
   ///
-  /// @return a commit executor bound to this builder's command queue
+  /// @return a commit executor bound to that consumer's command queue
   public CommitExecutor getCommitExecutor() {
-    // Read the queue field lazily (per commit) so a later withCommandQueue(...) still wins.
+    // Bound now: the field holds another consumer's queue after the next build().
+    final var queue = commandQueue;
     return offsets -> {
       final var outcome = new CompletableFuture<Boolean>();
-      commandQueue.offer(new ConsumerCommand.CommitOffsets(offsets, outcome));
+      queue.offer(new ConsumerCommand.CommitOffsets(offsets, outcome));
       return outcome;
     };
   }
@@ -580,7 +582,8 @@ public final class KPipeConsumerBuilder {
     return settings;
   }
 
-  /// Builds a new KPipeConsumer with the configured settings.
+  /// Builds a new KPipeConsumer with the configured settings. Each call builds another consumer
+  /// with the same settings and a lifecycle of its own.
   ///
   /// @return a new KPipeConsumer instance
   public KPipeConsumer build() {
@@ -625,12 +628,10 @@ public final class KPipeConsumerBuilder {
       );
     }
 
-    // The consumer subscribes to the union of regular and batch topics. Always overwrite
-    // `this.topics` here — pre-existing code did the same when pipelinesPerTopic was set.
+    // The consumer subscribes to the union of regular and batch topics.
     final var union = new LinkedHashSet<String>(regularTopics.size() + batchSpecs.size());
     union.addAll(regularTopics);
     union.addAll(batchSpecs.keySet());
-    this.topics = union;
     // Without an offset manager nothing commits the frontier: with enable.auto.commit=false no
     // offset is ever committed, and Kafka's auto-commit commits polled offsets before their records
     // finish. Every consumer gets a KafkaOffsetManager unless the caller supplies its own.
@@ -676,9 +677,19 @@ public final class KPipeConsumerBuilder {
         processingMode
       );
     }
-    final var consumer = new KPipeConsumer(this);
-    builtWithOffsetManager = offsetManager;
-    return consumer;
+    // The constructor reads the topics to subscribe to and the command queue from these fields.
+    // Neither may carry over: the union would count as topics the caller set, and two consumers
+    // on one queue would run each other's commits and closes.
+    final var configuredTopics = topics;
+    topics = union;
+    try {
+      final var consumer = new KPipeConsumer(this);
+      builtWithOffsetManager = offsetManager;
+      return consumer;
+    } finally {
+      topics = configuredTopics;
+      commandQueue = new ConcurrentLinkedQueue<>();
+    }
   }
 
   /// Keys are always `byte[]`: pin `key.deserializer` to [ByteArrayDeserializer] regardless of

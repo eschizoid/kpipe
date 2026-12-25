@@ -27,7 +27,7 @@ class StartCloseRaceTest {
   private static final Duration WAIT = Duration.ofSeconds(20);
 
   /// Records when it is started and closed. `start` runs `onStart` first.
-  private static final class RecordingOffsetManager implements OffsetManager {
+  private static class RecordingOffsetManager implements OffsetManager {
 
     final List<String> calls = new CopyOnWriteArrayList<>();
     private final Runnable onStart;
@@ -146,6 +146,47 @@ class StartCloseRaceTest {
     assertTrue(kafka.closed());
     assertEquals(List.of("start", "close"), offsets.calls);
     assertTrue(consumer.get().awaitShutdown(Duration.ofMillis(1)));
+  }
+
+  /// A manager may hold the consumer thread, as one does that retries a store that is down. Only
+  /// `signalClosing()` ends that wait, so it has to come even when the close finds the consumer
+  /// thread running and not yet published by `start()`.
+  @Test
+  void aCloseBeforeStartPublishesTheThreadStillReleasesTheOffsetManager() throws Exception {
+    final var holding = new CountDownLatch(1);
+    final var closing = new CountDownLatch(1);
+    final var offsets = new RecordingOffsetManager(() -> {}) {
+      @Override
+      public void trackOffset(final ConsumerRecord<byte[], byte[]> record) {
+        holding.countDown();
+        await(closing);
+      }
+
+      @Override
+      public void signalClosing() {
+        calls.add("signalClosing");
+        closing.countDown();
+      }
+    };
+    final var builder = builder(new RewindableMockConsumer(List.of(record()), 1)).withOffsetManager(offsets);
+    final var close = new AtomicReference<CompletableFuture<Void>>();
+    final var consumer = new KPipeConsumer(builder) {
+      @Override
+      void startThread(final Thread thread) {
+        super.startThread(thread);
+        await(holding);
+        close.set(run(this::close));
+        while (health().running()) Thread.onSpinWait();
+      }
+    };
+
+    run(consumer::start).get(WAIT.toSeconds(), TimeUnit.SECONDS);
+    try {
+      close.get().get(WAIT.toSeconds(), TimeUnit.SECONDS);
+      assertEquals(List.of("start", "signalClosing", "close"), offsets.calls);
+    } finally {
+      closing.countDown();
+    }
   }
 
   /// The built-in offset manager commits on a thread of its own. However the two calls overlap,
