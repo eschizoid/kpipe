@@ -14,6 +14,14 @@ import math
 import os
 from xml.sax.saxutils import escape
 
+
+def cell(text):
+    arm, separator, work = text.partition(":")
+    if not (arm and separator and work.isdigit()):
+        raise argparse.ArgumentTypeError(f"expected ARM:WORK_MICROS, got {text!r}")
+    return arm, int(work)
+
+
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument("results", help="JMH results JSON from a run that included -prof gc")
 ap.add_argument("-o", "--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -21,7 +29,10 @@ ap.add_argument("-o", "--out", default=os.path.join(os.path.dirname(os.path.absp
 ap.add_argument("--host", required=True, help='e.g. "Apple M3 Max"')
 ap.add_argument("--capture", required=True, help='capture date label, e.g. "2026-10-12"')
 ap.add_argument("--kafka", default="4.3.0", help="broker version used by Testcontainers")
+ap.add_argument("--exclude", type=cell, action="append", default=[], metavar="ARM:WORK_MICROS",
+                help='a cell whose figure is not valid, shown as n/a, e.g. "reactor:0"; repeatable')
 args = ap.parse_args()
+EXCLUDED = set(args.exclude)
 SRC, OUT = args.results, args.out
 # The summary markdown sits next to the results JSON; the note names it relative to the repository root.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -61,6 +72,9 @@ for e in data:
     }
 missing = [(a, w) for a in UNORDERED + PER_KEY for w in WORK if (a, w) not in res]
 assert not missing, f"missing results: {missing}"
+unknown = sorted(EXCLUDED - {(a, w) for a in UNORDERED + PER_KEY for w in WORK})
+if unknown:
+    ap.error(f"no such cells to exclude: {unknown}")
 
 
 def fmt(v):
@@ -86,7 +100,7 @@ def grouped_panel(y0, h, title, arms):
     S(f'<rect x="30" y="{y0}" width="{W - 60}" height="{h}" rx="10" class="panel"/>')
     text(50, y0 + 28, title, "h2")
     text(50, y0 + 46, "records / second · higher is better · whiskers are JMH 99.9% error", "small")
-    raw_top = max(res[(a, w)]["score"] + res[(a, w)]["err"] for a in arms for w in WORK)
+    raw_top = max(res[(a, w)]["score"] + res[(a, w)]["err"] for a in arms for w in WORK if (a, w) not in EXCLUDED)
     step = 10 ** math.floor(math.log10(raw_top / 4))
     step = next(m * step for m in (1, 2, 2.5, 5, 10) if m * step * 4 >= raw_top)
     top = step * 4
@@ -106,6 +120,9 @@ def grouped_panel(y0, h, title, arms):
         for ai, a in enumerate(arms):
             r = res[(a, w)]
             x = gx + ai * bw
+            if (a, w) in EXCLUDED:
+                text(x + bw / 2, py1 - 6, "n/a", "value", "middle")
+                continue
             bh = ph * r["score"] / top
             S(f'<rect x="{x + 3:.1f}" y="{py1 - bh:.1f}" width="{bw - 6:.1f}" height="{bh:.1f}" fill="{ARMS[a][2]}" rx="3"/>')
             if r["err"]:
@@ -132,6 +149,7 @@ def hbar_panel(x0, y0, w, h, title, sub, key, arms):
     S(f'<rect x="{x0}" y="{y0}" width="{w}" height="{h}" rx="10" class="panel"/>')
     text(x0 + 16, y0 + 24, title, "h3")
     text(x0 + 16, y0 + 40, sub, "small")
+    arms = [a for a in arms if (a, 0) not in EXCLUDED]
     rows = sorted(arms, key=lambda a: res[(a, 0)][key] or 0)
     top = max(res[(a, 0)][key] or 0 for a in rows) or 1
     bx, bmax = x0 + 136, w - 136 - 60
@@ -206,6 +224,9 @@ notes = [
     "  Per-partition arms and the single-threaded baseline are omitted: different guarantee. "
     f"Full table: {os.path.relpath(os.path.splitext(os.path.abspath(SRC))[0] + '.md', REPO_ROOT)}",
 ]
+if EXCLUDED:
+    cells = ", ".join(f"{ARMS[a][0]} at {w}" for a, w in sorted(EXCLUDED))
+    notes.append(f"• Left out because the benchmark's own settings limited them: {cells}. The full table says why.")
 for i, n in enumerate(notes):
     text(30, 1110 + i * 20, n, "note")
 S("</svg>")
