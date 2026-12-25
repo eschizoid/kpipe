@@ -57,6 +57,7 @@ final class RecordProcessor {
   private final BooleanSupplier consumerActive;
   /// Wakes the consumer thread when a batch flush may have drained an in-flight backpressure hold.
   private final Runnable loadReleased;
+  private final boolean probeBare = Boolean.getBoolean("kpipe.probe.bare");
 
   /// Where a record ended up after its attempts.
   private enum Outcome {
@@ -204,6 +205,11 @@ final class RecordProcessor {
   ///
   /// @param record the Kafka consumer record to process
   void process(final ConsumerRecord<byte[], byte[]> record) {
+    if (probeBare) {
+      driveSinkedPipeline(pipelines.get(record.topic()), record.value());
+      markOffsetProcessed(record);
+      return;
+    }
     final var topic = counters.topic(record.topic());
     topic.received.increment();
 

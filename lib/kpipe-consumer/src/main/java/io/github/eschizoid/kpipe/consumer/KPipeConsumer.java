@@ -635,7 +635,8 @@ public class KPipeConsumer implements AutoCloseable {
   /// The thread that polls and, once the consumer closes, releases every resource. Not started.
   private Thread consumerThread() {
     final var threadLabel = topics.size() == 1 ? topics.iterator().next() : "topics-%d".formatted(topics.size());
-    return Thread.ofVirtual()
+    final Thread.Builder probeBuilder = Boolean.getBoolean("kpipe.probe.platformConsumer") ? Thread.ofPlatform().daemon() : Thread.ofVirtual();
+    return probeBuilder
       .name("kafka-consumer-%s-%s".formatted(threadLabel, UUID.randomUUID().toString().substring(0, 8)))
       .uncaughtExceptionHandler((t, e) -> LOGGER.log(Level.ERROR, "Uncaught exception in thread " + t.getName(), e))
       .unstarted(() -> {

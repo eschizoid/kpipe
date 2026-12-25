@@ -15,6 +15,8 @@ import io.github.eschizoid.kpipe.consumer.KPipeConsumer;
 import io.github.eschizoid.kpipe.consumer.ProcessingMode;
 import io.github.eschizoid.kpipe.pipeline.MessageFormat;
 import io.github.eschizoid.kpipe.pipeline.Pipeline;
+import com.sun.management.OperatingSystemMXBean;
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -76,7 +78,11 @@ public class KafkaTimelineProbe {
     private final Consumer<byte[], byte[]> delegate;
     private final AtomicInteger processed;
     volatile long startNanos;
+    volatile long startCpuNanos;
     long firstRecordsNanos = -1;
+    long firstPollEntryNanos = -1;
+    long otherBeforeFirstNanos;
+    int pollsToFirst;
     long lastRecordsNanos = -1;
     long lastPollExitNanos = -1;
     long inPollNanos;
@@ -123,6 +129,8 @@ public class KafkaTimelineProbe {
           if (open) {
             otherCalls++;
             otherCallNanos += System.nanoTime() - entry;
+          } else if (firstRecordsNanos < 0) {
+            otherBeforeFirstNanos += System.nanoTime() - entry;
           }
           return result;
         }
@@ -131,6 +139,8 @@ public class KafkaTimelineProbe {
           betweenNanos += between;
           longestBetweenNanos = Math.max(longestBetweenNanos, between);
         }
+        if (firstPollEntryNanos < 0) firstPollEntryNanos = entry;
+        if (firstRecordsNanos < 0) pollsToFirst++;
         final var records = (ConsumerRecords<?, ?>) call(method, args);
         final var exit = System.nanoTime();
         final var count = records == null ? 0 : records.count();
@@ -170,7 +180,11 @@ public class KafkaTimelineProbe {
 
     private static final String[] COLUMNS = {
       "total",
+      "cpuBesidesWaiter",
       "toFirstRecords",
+      "toFirstPollEntry",
+      "otherBeforeFirst",
+      "pollsToFirst",
       "inPoll",
       "emptyPoll",
       "between",
@@ -192,7 +206,11 @@ public class KafkaTimelineProbe {
         rows.add(
           new double[] {
             (doneNanos - t.startNanos) / ms,
+            (cpuNanos() - t.startCpuNanos - (doneNanos - t.startNanos)) / ms,
             (t.firstRecordsNanos - t.startNanos) / ms,
+            (t.firstPollEntryNanos - t.startNanos) / ms,
+            t.otherBeforeFirstNanos / ms,
+            t.pollsToFirst,
             t.inPollNanos / ms,
             t.emptyPollNanos / ms,
             t.betweenNanos / ms,
@@ -208,6 +226,11 @@ public class KafkaTimelineProbe {
           }
         );
       }
+    }
+
+    /// CPU time of the whole JVM so far.
+    static long cpuNanos() {
+      return ((OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean()).getProcessCpuTime();
     }
 
     void print(final String arm, final int workMicros) {
@@ -288,14 +311,28 @@ public class KafkaTimelineProbe {
             .build()
         )
         .withProcessingMode(mode());
-      final var low = Long.getLong("probe.lowWatermark");
-      final var high = Long.getLong("probe.highWatermark", BackpressureController.DEFAULT_HIGH_WATERMARK);
-      if (low != null) builder.withBackpressure(high, low);
+      if (neverPauses()) builder.withBackpressure(1_000_000, 999_000);
+      System.setProperty("kpipe.probe.platformConsumer", Boolean.toString(platformThread()));
+      System.setProperty("kpipe.probe.bare", Boolean.toString(bare()));
       consumer = builder.build();
     }
 
+    boolean neverPauses() {
+      return false;
+    }
+
+    boolean platformThread() {
+      return false;
+    }
+
+    boolean bare() {
+      return false;
+    }
+
     void start() {
+      timeline.startCpuNanos = Report.cpuNanos();
       timeline.startNanos = System.nanoTime();
+      System.setProperty("kpipe.probe.platformConsumer", Boolean.toString(platformThread()));
       consumer.start();
     }
 
@@ -336,6 +373,69 @@ public class KafkaTimelineProbe {
   @Benchmark
   @OperationsPerInvocation(TARGET_MESSAGES)
   public void kpipe(final KpipeParallel arm) {
+    arm.start();
+    arm.await();
+  }
+
+  @State(Scope.Thread)
+  public static class KpipeNoPause extends KpipeParallel {
+
+    @Override
+    String name() {
+      return "kpipeNoPause";
+    }
+
+    @Override
+    boolean neverPauses() {
+      return true;
+    }
+  }
+
+  @State(Scope.Thread)
+  public static class KpipePlatform extends KpipeParallel {
+
+    @Override
+    String name() {
+      return "kpipePlatform";
+    }
+
+    @Override
+    boolean platformThread() {
+      return true;
+    }
+  }
+
+  @State(Scope.Thread)
+  public static class KpipeBare extends KpipeParallel {
+
+    @Override
+    String name() {
+      return "kpipeBare";
+    }
+
+    @Override
+    boolean bare() {
+      return true;
+    }
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(TARGET_MESSAGES)
+  public void kpipeNoPause(final KpipeNoPause arm) {
+    arm.start();
+    arm.await();
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(TARGET_MESSAGES)
+  public void kpipePlatform(final KpipePlatform arm) {
+    arm.start();
+    arm.await();
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(TARGET_MESSAGES)
+  public void kpipeBare(final KpipeBare arm) {
     arm.start();
     arm.await();
   }
@@ -383,6 +483,7 @@ public class KafkaTimelineProbe {
     }
 
     void start() {
+      timeline.startCpuNanos = Report.cpuNanos();
       timeline.startNanos = System.nanoTime();
       subscription = KafkaReceiver.create(options)
         .receiveManual(List.of(TOPIC))
@@ -471,12 +572,16 @@ public class KafkaTimelineProbe {
       executor = Executors.newVirtualThreadPerTaskExecutor();
     }
 
+    Thread.Builder pollThread() {
+      return Thread.ofPlatform().daemon();
+    }
+
     void start() {
+      timeline.startCpuNanos = Report.cpuNanos();
       timeline.startNanos = System.nanoTime();
       final var count = processed;
       final var micros = workMicros;
-      pollLoop = Thread.ofPlatform()
-        .daemon()
+      pollLoop = pollThread()
         .start(() -> {
           while (running.get()) {
             final var records = consumer.poll(Duration.ofMillis(100));
@@ -495,6 +600,27 @@ public class KafkaTimelineProbe {
       ParallelProcessingBenchmarkInfrastructure.stopPollLoopAndExecutor(running, pollLoop, executor);
       consumer.close();
     }
+  }
+
+  @State(Scope.Thread)
+  public static class RawVirtual extends Raw {
+
+    @Override
+    String name() {
+      return "rawVirtual";
+    }
+
+    @Override
+    Thread.Builder pollThread() {
+      return Thread.ofVirtual();
+    }
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(TARGET_MESSAGES)
+  public void rawVirtual(final RawVirtual arm) {
+    arm.start();
+    arm.await();
   }
 
   @Benchmark
