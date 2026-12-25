@@ -84,7 +84,7 @@ the process alive until then. KPipe installs no JVM shutdown hook unless you ask
 ## Installation
 
 ```kotlin
-implementation(platform("io.github.eschizoid:kpipe-bom:1.25.0"))
+implementation(platform("io.github.eschizoid:kpipe-bom:1.26.0"))
 implementation("io.github.eschizoid:kpipe-api")
 implementation("io.github.eschizoid:kpipe-format-json")   // or -avro / -protobuf; formats are opt-in
 ```
