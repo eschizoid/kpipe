@@ -7,6 +7,8 @@ import io.github.eschizoid.kpipe.pipeline.MessageFormat;
 import io.github.eschizoid.kpipe.pipeline.Pipeline;
 import io.github.eschizoid.kpipe.record.RecordContext;
 import java.io.IOException;
+import java.lang.System.Logger;
+import java.lang.System.Logger.Level;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -69,6 +71,8 @@ import org.testcontainers.utility.DockerImageName;
 ///
 /// Run it with `./gradlew :lib:kpipe-consumer:soak -Psoak.mode=KEY_ORDERED -Psoak.minutes=330`.
 public final class SoakHarness {
+
+  private static final Logger LOGGER = System.getLogger(SoakHarness.class.getName());
 
   private static final String KAFKA_VERSION = System.getProperty("kafkaVersion", "4.3.0");
   private static final String TOPIC = "soak";
@@ -219,7 +223,7 @@ public final class SoakHarness {
         passed = new SoakHarness(config, kafka.getBootstrapServers()).run();
       }
     } catch (final Throwable e) {
-      e.printStackTrace();
+      LOGGER.log(Level.ERROR, "The soak failed", e);
     } finally {
       // Also ends whatever a failed run left behind.
       System.exit(passed ? 0 : 1);
@@ -281,7 +285,7 @@ public final class SoakHarness {
           if (!stopping) problems.add(name + " was interrupted");
         } catch (final Throwable e) {
           problems.add(name + " failed: " + e);
-          e.printStackTrace();
+          LOGGER.log(Level.ERROR, name + " failed", e);
         }
       });
   }

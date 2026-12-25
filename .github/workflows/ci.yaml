@@ -33,6 +33,11 @@ jobs:
         # comment has a line split onto a plain `//` line.
         run: ./scripts/check-docs.sh
 
+      - name: Repository rules
+        # Rules about Java source that no compiler enforces, and default settings that pages repeat;
+        # see scripts/check-rules.sh.
+        run: ./scripts/check-rules.sh
+
       - name: Hand-pinned versions
         # Versions Dependabot must not move; see scripts/check-pins.sh.
         run: ./scripts/check-pins.sh
