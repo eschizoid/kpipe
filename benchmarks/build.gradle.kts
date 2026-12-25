@@ -117,7 +117,7 @@ jmh {
   // overrides those annotations — which silently forced ParallelProcessingLatencyBenchmark to run
   // in throughput mode and emit no percentiles. Let the annotations be the source of truth.
   failOnError = true
-  forceGC = true
+  forceGC = false
   resultFormat = jmhResultFormat
   resultsFile = jmhResultFile
 
