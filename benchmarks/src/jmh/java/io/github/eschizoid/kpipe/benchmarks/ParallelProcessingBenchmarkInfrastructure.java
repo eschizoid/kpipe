@@ -33,6 +33,7 @@ import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AlterConfigOp;
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -56,6 +57,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 import reactor.kafka.receiver.ReceiverOptions;
+import reactor.kafka.receiver.internals.ConsumerFactory;
 
 /// Shared infrastructure for the parallel-consumer competitive benchmarks.
 ///
@@ -73,6 +75,10 @@ import reactor.kafka.receiver.ReceiverOptions;
 /// `LockSupport.parkNanos`. Setting `workMicros=0` reduces the bench to a pure framework-overhead
 /// comparison; non-zero values expose how each runtime schedules blocking work. Compare arms
 /// with matching ordering guarantees: unordered, per-key, or per-partition processing.
+///
+/// Every runtime gets its Kafka consumer built during setup, so no arm pays for building one inside
+/// the measured region. Atleon and Reactor Kafka build theirs on subscribe, which is measured, so
+/// their contexts build it early and hand it over when they subscribe.
 public final class ParallelProcessingBenchmarkInfrastructure {
 
   static final String TOPIC = "benchmark-topic";
@@ -510,6 +516,12 @@ public final class ParallelProcessingBenchmarkInfrastructure {
   /// rails run on a virtual-thread scheduler like the Atleon arms. The per-record work blocks, so
   /// it must not run on Reactor's `parallel` scheduler: that scheduler has one thread per CPU,
   /// which would cap concurrency at the CPU count however many rails there are.
+  ///
+  /// `maxDeferredCommits` above 0 makes the receiver commit the lowest pending offset instead of
+  /// the latest acknowledged one. The receiver counts every record acknowledged since the last
+  /// commit against that limit, not only those behind a gap, and stops polling once it is reached.
+  /// The limit is therefore the maximum: a lower one makes a run wait for the 5 second commit
+  /// interval.
   @State(Scope.Thread)
   public static class ReactorInvocationContext {
 
@@ -525,10 +537,10 @@ public final class ParallelProcessingBenchmarkInfrastructure {
       scheduler = Schedulers.fromExecutorService(Executors.newVirtualThreadPerTaskExecutor());
       final var props = kafkaContext.consumerProps("reactor-group");
       final var receiverOptions = ReceiverOptions.<byte[], byte[]>create(props)
-        .maxDeferredCommits(Math.toIntExact(BackpressureController.DEFAULT_HIGH_WATERMARK))
+        .maxDeferredCommits(Integer.MAX_VALUE)
         .subscription(Collections.singletonList(TOPIC));
       subscription = null;
-      this.receiver = reactor.kafka.receiver.KafkaReceiver.create(receiverOptions);
+      receiver = reactor.kafka.receiver.KafkaReceiver.create(new PrebuiltConsumer(receiverOptions), receiverOptions);
     }
 
     private reactor.kafka.receiver.KafkaReceiver<byte[], byte[]> receiver;
@@ -561,12 +573,29 @@ public final class ParallelProcessingBenchmarkInfrastructure {
     }
   }
 
+  /// Builds the consumer when constructed and hands it to the receiver on subscribe.
+  private static final class PrebuiltConsumer extends ConsumerFactory {
+
+    private final Consumer<?, ?> consumer;
+
+    private PrebuiltConsumer(final ReceiverOptions<?, ?> options) {
+      consumer = INSTANCE.createConsumer(options);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <K, V> Consumer<K, V> createConsumer(final ReceiverOptions<K, V> options) {
+      return (Consumer<K, V>) consumer;
+    }
+  }
+
   public abstract static class AtleonInvocationContext {
 
     private AtomicInteger processedCount;
     private Disposable subscription;
     protected Scheduler scheduler;
     private KafkaReceiverOptions<byte[], byte[]> options;
+    private Consumer<byte[], byte[]> kafkaConsumer;
     private int workMicros;
 
     @Setup(Level.Invocation)
@@ -575,7 +604,15 @@ public final class ParallelProcessingBenchmarkInfrastructure {
       processedCount = new AtomicInteger(0);
       workMicros = params.workMicros;
       options = newOptionsBuilder(kafkaContext.consumerProps("atleon-group")).build();
+      // The current value belongs to the last invocation, so clear it before asking for a new one.
+      kafkaConsumer = null;
+      kafkaConsumer = options.createConsumer();
       subscription = null;
+    }
+
+    /// Builds the consumer on the call from setup and returns the same one when Atleon subscribes.
+    private Consumer<byte[], byte[]> prebuiltConsumer(final Map<String, Object> properties) {
+      return kafkaConsumer != null ? kafkaConsumer : new KafkaConsumer<>(properties);
     }
 
     @TearDown(Level.Invocation)
@@ -600,7 +637,7 @@ public final class ParallelProcessingBenchmarkInfrastructure {
         .entrySet()
         .stream()
         .collect(Collectors.toMap(it -> it.getKey().toString(), Map.Entry::getValue));
-      return KafkaReceiverOptions.<byte[], byte[]>newBuilder()
+      return KafkaReceiverOptions.<byte[], byte[]>newBuilder(this::prebuiltConsumer)
         .consumerProperties(consumerPropertiesMap)
         .consumerProperty(ConsumerConfig.CLIENT_ID_CONFIG, consumerProps.getProperty(ConsumerConfig.GROUP_ID_CONFIG))
         .maxActiveInFlight(BackpressureController.DEFAULT_HIGH_WATERMARK) // Match KPipe default for max comparability
