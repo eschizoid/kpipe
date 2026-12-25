@@ -140,7 +140,8 @@ the poll keeps the consumer's group membership alive (no `max.poll.interval.ms` 
 
 A consumer that stays at its limit pauses after almost every poll. Each pause is counted in the metrics, and the
 `Backpressure triggered` log line appears at most once every 30 seconds, with the number of pauses since the last one. A
-pause that lasts is logged again every 30 seconds until it ends, with how long it has lasted and the records in flight.
+pause that lasts is logged again about every 30 seconds until it ends, with how long it has lasted and the records in
+flight. The consumer writes these lines between polls, so a long poll timeout can delay them.
 
 The count is the same in every processing mode, and only the consumer's own work brings it down, so a pause ends as that
 work finishes. Work that never finishes can hold it: more records than the low watermark stuck in your operators or

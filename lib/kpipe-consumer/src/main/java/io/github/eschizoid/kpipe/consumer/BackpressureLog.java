@@ -8,11 +8,13 @@ import java.util.function.LongSupplier;
 /// Logs backpressure pauses at most once per [#INTERVAL], because a consumer that stays at its
 /// limit pauses after almost every poll.
 ///
-/// Two things hold whatever the timing of the pauses:
+/// A line that is due is written on the first pass of the poll loop after the interval, so it can
+/// come up to one poll timeout late, and later than that after a failed poll. While the consumer
+/// runs:
 ///
-/// * A pause that lasts is logged within one interval and again every interval until it ends, and
-///   the last line never says that backpressure ended while it holds the consumer.
-/// * Every pause is counted in a line, at the latest on the first tick after the interval.
+/// * A pause that lasts is logged each time a line is due, whether or not its start was logged.
+/// * Every pause is counted in a line. Pauses that are not logged when the consumer closes are only
+///   in the metrics.
 ///
 /// Used on the consumer thread only.
 final class BackpressureLog {

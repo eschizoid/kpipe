@@ -316,6 +316,10 @@ class ConsumerHealthControllerTest {
         "WARNING Backpressure triggered and resolved (pauses since the last such line: 3)",
         log.lines.getLast()
       );
+
+      log.pause();
+      log.resume();
+      assertEquals(3, log.lines.size(), "a pause that was not logged has no end to log");
     }
   }
 
