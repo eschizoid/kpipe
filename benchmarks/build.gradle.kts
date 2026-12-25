@@ -121,7 +121,7 @@ jmh {
   resultFormat = jmhResultFormat
   resultsFile = jmhResultFile
 
-  jvmArgs = listOf("-Djava.io.tmpdir=$jmhTmpDir")
+  jvmArgs = listOf("-Djava.io.tmpdir=$jmhTmpDir", "-Xms8g", "-Xmx8g", "-Xmn5g")
 }
 
 tasks.withType<JavaCompile> {
