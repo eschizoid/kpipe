@@ -37,7 +37,7 @@ class BatchFlushBackpressureWakeTest {
   private static final Duration POLL_TIMEOUT = Duration.ofSeconds(30);
 
   @Test
-  void aFlushThatDrainsTheLoadResumesWithoutWaitingOutThePollTimeout() throws InterruptedException {
+  void aFlushThatDrainsTheLoadResumesWithoutWaitingOutThePollTimeout() throws Exception {
     final var mockConsumer = new MockConsumer<byte[], byte[]>("earliest") {
       @Override
       public synchronized void subscribe(final Collection<String> topics) {}
@@ -90,14 +90,31 @@ class BatchFlushBackpressureWakeTest {
       .build();
 
     try {
+      final var id = ProcessHandle.current().pid() + "-" + System.nanoTime();
+      final var file = new java.util.logging.FileHandler("/tmp/wake/log-" + id + ".txt");
+      file.setFormatter(new java.util.logging.SimpleFormatter());
+      java.util.logging.Logger.getLogger("io.github.eschizoid.kpipe").addHandler(file);
       final long start = System.nanoTime();
       consumer.start();
       // Shorter than one poll timeout: a single paused poll that runs its course fails this.
+      try {
       TestAwaits.pollUntil(
         () -> flushed.get() == RECORDS,
         POLL_TIMEOUT.dividedBy(2),
         "every record is flushed without a paused poll running its full timeout"
       );
+        java.nio.file.Files.writeString(java.nio.file.Path.of("/tmp/wake/ok-" + id), "" + (System.nanoTime() - start) / 1_000_000);
+      } catch (final AssertionError e) {
+        java.lang.management.ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class).dumpThreads(
+          "/tmp/wake/dump-" + id + ".txt",
+          com.sun.management.HotSpotDiagnosticMXBean.ThreadDumpFormat.TEXT_PLAIN
+        );
+        java.nio.file.Files.writeString(
+          java.nio.file.Path.of("/tmp/wake/bad-" + id),
+          "flushed=" + flushed.get() + " " + consumer.metrics() + " " + consumer.health()
+        );
+        throw e;
+      }
       final var elapsed = Duration.ofNanos(System.nanoTime() - start);
       assertTrue(
         consumer.metrics().backpressure().pauses() >= RECORDS / RECORDS_PER_POLL - 1,

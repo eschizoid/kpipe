@@ -29,16 +29,25 @@ jobs:
           open(p,'w').write(s.replace(a,'if (isRunning()) { }'))"
           fi
           git diff --stat
-          T=":lib:kpipe-consumer:test --tests *BatchFlushBackpressureWakeTest --tests *BackpressureReleaseLatencyTest.drained* -x spotlessCheck -x spotlessJava"
           set -f
-          ./gradlew $T > /dev/null 2>&1 || true
-          for i in $(seq 1 12); do (while :; do :; done) & done
-          runs=0; failed=0; end=$((SECONDS+3000))
+          mkdir -p /tmp/wake
+          ./gradlew :lib:kpipe-consumer:testClasses -x spotlessCheck -x spotlessJava 2>&1 | tail -5
+          runs=0; end=$((SECONDS+3000))
           while [ $SECONDS -lt $end ]; do
             runs=$((runs+1))
-            if ! ./gradlew $T --rerun > out.log 2>&1; then
-              failed=$((failed+1)); echo "FAILED run $runs"; grep -E "FAILED|Assertion|error:" out.log || true
-              if [ $failed -le 4 ]; then set +f; grep -hE "testcase|Backpressure|Consumer started" lib/kpipe-consumer/build/test-results/test/*.xml | cut -c1-220 || true; set -f; fi
-            fi
+            timeout -k 5 75 ./gradlew :lib:kpipe-consumer:test --rerun --max-workers=2 -x spotlessCheck -x spotlessJava > out.log 2>&1 || true
+            ./gradlew --stop > /dev/null 2>&1 || true
+            pkill -9 -f "Gradle Test Executor" || true
+            docker ps -aq | xargs -r docker rm -f > /dev/null 2>&1 || true
+            grep -E "\) FAILED|error:" out.log || true
           done
-          echo "RESULT arm=${{ matrix.arm }} shard=${{ matrix.shard }} runs=$runs failed=$failed"
+          set +f
+          echo "RESULT arm=${{ matrix.arm }} shard=${{ matrix.shard }} runs=$runs ok=$(ls /tmp/wake/ok-* 2>/dev/null | wc -l) bad=$(ls /tmp/wake/bad-* 2>/dev/null | wc -l)"
+          echo "ELAPSED $(cat /tmp/wake/ok-* 2>/dev/null | tr -c '0-9' ' ' | cut -c1-600)"
+          for b in $(ls /tmp/wake/bad-* 2>/dev/null | head -3); do id=${b#/tmp/wake/bad-}; echo "BAD $(cat $b)"; cat /tmp/wake/log-$id.txt | tail -60; done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wake-${{ matrix.arm }}-${{ matrix.shard }}
+          path: /tmp/wake
+          if-no-files-found: ignore
