@@ -11,18 +11,19 @@ import org.apache.kafka.common.TopicPartition;
 /// **Marking takes no lock.** Every worker of a partition marks its records here, so a lock would
 /// make them wait for each other. A worker instead pushes the offset onto [#finished], a linked
 /// stack, with one compare-and-set. Whoever holds this object's monitor takes the whole stack at
-/// once and removes its offsets from [#pending]. The consumer thread does so once every
-/// [#TRACKS_PER_DRAIN] records, which bounds the stack, and every reader does so first.
+/// once and removes its offsets from [#pending]. Every reader does so first, and [#track] does so
+/// once every [#TRACKS_PER_DRAIN] records of this partition. The stack therefore holds at most the
+/// offsets that were pending after the last drain and those tracked since, plus repeated marks.
 ///
-/// **An offset on the stack still counts as pending** until a reader takes it. A reading can
-/// therefore be lower than it could be, but never past a record that is still being processed. The
-/// window and the highest finished offset change only under the monitor, so a reading takes both
-/// from the same moment.
+/// **An offset on the stack still counts as pending** until the stack is taken. The window can
+/// therefore hold more than is being processed, but a reading takes the stack first and never
+/// passes a record that is still being processed. The window and the highest finished offset change
+/// only under the monitor, so a reading takes both from the same moment.
 ///
-/// **What a mark does is as if it happened at once.** It counts only for an offset that is pending
-/// when it is marked. An offset above the highest tracked one is not pending, so [#markProcessed]
-/// drops it. [#track] empties the stack before it tracks an offset at or below the highest tracked
-/// one, so a mark that is still on the stack cannot count for an offset tracked after it.
+/// **A mark counts only for an offset that is pending.** An offset above the highest tracked one is
+/// not, so [#markProcessed] drops it. [#track] takes the stack before it tracks an offset at or
+/// below the highest tracked one, so a mark that was made before cannot count for it. A mark made
+/// while the offset is being tracked again may count.
 final class PartitionOffsets {
 
   private static final int TRACKS_PER_DRAIN = 512;

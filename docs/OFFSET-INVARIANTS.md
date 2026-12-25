@@ -14,8 +14,10 @@ phrased as a property a test can assert.
   set, and is the CI concurrency gate. It explores thread schedules under its own scheduler and replays a failing one
   deterministically, rather than running racy code many times and hoping the bad interleaving appears.
   `OffsetManagerFrayTest` covers the track/mark/revoke interleavings and `PartitionOffsetsFrayTest` the marks that
-  workers make without a lock — the layer the single-threaded property tests cannot reach. This fills the role Lincheck
-  would have, and unlike Lincheck it runs on JDK 25 (below).
+  workers make without a lock — the layer the single-threaded property tests cannot reach. The gate is
+  falsification-tested: taking the stack in two steps, pushing a mark without a compare-and-set, and tracking an offset
+  again without taking the stack first each make `PartitionOffsetsFrayTest` fail. This fills the role Lincheck would
+  have, and unlike Lincheck it runs on JDK 25 (below).
 
   Fray controls scheduling but does not model hardware reordering, so visibility bugs are outside its reach. The
   jcstress suite it replaced did not cover that either in practice: its one memory-model test forbids only an outcome
@@ -60,9 +62,10 @@ phrased as a property a test can assert.
   Marks "this offset has started processing."
 - **mark**: `markOffsetProcessed(record)` — marks "this offset reached a terminal state." A mark counts only for an
   offset that is still pending; marking any other offset changes nothing. Workers mark without a lock: a mark goes on a
-  stack, and whoever next reads the partition takes the stack, removes its offsets from the pending ones and raises the
-  highest processed offset. Until then the offset counts as pending, so the commit point can be too low for a moment but
-  never too high. The consumer thread also takes the stack once every 512 records it tracks, which bounds it.
+  stack, and every read of the partition first takes the stack, removes its offsets from the pending ones and raises the
+  highest processed offset. The commit point therefore covers every mark made before the read and never passes a record
+  without one. The consumer thread also takes the stack once every 512 records it tracks in the partition, so it does
+  not grow until the next commit.
 - **commit point**: the offset the manager would commit to Kafka right now for a partition. In Kafka's "next offset"
   model this is the offset of the next record expected, so a partition that has fully processed offset `N` commits
   `N + 1`. Tests observe it per partition through `getPartitionState(partition).nextOffsetToCommit()`, a package-private
