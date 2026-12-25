@@ -35,6 +35,17 @@ class PartitionOffsetsTest {
   }
 
   @Test
+  void aSecondMarkDoesNotCountForTheHighestOffsetTrackedAgainLater() {
+    offsets.track(1L);
+    offsets.markProcessed(1L);
+    offsets.markProcessed(1L);
+    offsets.track(1L);
+
+    assertEquals(OptionalLong.of(1L), offsets.read().frontier());
+    assertEquals(1, offsets.read().pendingCount());
+  }
+
+  @Test
   void theHighestFinishedOffsetNeverGoesBack() {
     for (var offset = 1L; offset <= 3; offset++) offsets.track(offset);
     offsets.markProcessed(3L);

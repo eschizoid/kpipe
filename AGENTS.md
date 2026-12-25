@@ -370,11 +370,11 @@ deliberately escape-hatch-only.
   then fails on entry. `bufferedCount` still comes down only after the dispatch runs, so the gauge keeps counting
   records the wrapper still owns. The consequence to know is that dispatches may now overlap each other, and nothing
   downstream depends on them not doing so: two dispatches share no mutable wrapper state beyond the gauge, the commit
-  frontier is a pure function of a set and a max, and `OffsetLedger.markProcessed` takes effect in one compare-and-set,
-  so concurrent marks linearize to some sequential order and any sequential order is safe. Those are two claims needing
-  two instruments: `OffsetConcurrencyStressTest` marks concurrently and covers the linearizing half, while
-  `OffsetOrderingPropertyTest`'s full-shuffle property covers the any-order half — being single-threaded is what makes
-  it the right instrument there, not a disqualification.
+  frontier is a pure function of a set and a max, and `OffsetLedger.markProcessed` records the mark in one
+  compare-and-set that every reader applies first, so concurrent marks linearize to some sequential order and any
+  sequential order is safe. Those are two claims needing two instruments: `OffsetConcurrencyStressTest` marks
+  concurrently and covers the linearizing half, while `OffsetOrderingPropertyTest`'s full-shuffle property covers the
+  any-order half — being single-threaded is what makes it the right instrument there, not a disqualification.
 
   The age tick adds a second dimension: the scheduler is a **single** thread shared by every topic's tick, by the
   flushes backpressure or a waiting circuit-breaker probe asks for and by the breaker's timer, so a flush there that

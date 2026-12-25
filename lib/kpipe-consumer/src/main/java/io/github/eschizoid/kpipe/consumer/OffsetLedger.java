@@ -16,9 +16,11 @@ import org.apache.kafka.common.TopicPartition;
 /// [KafkaOffsetManager], which passes its [OffsetState] into [#partitionState]. The ledger's only
 /// role in a commit is being read: [#committableOffsets] is the executor's offsets supplier.
 ///
-/// **Concurrency.** Any thread may call any method. Taking a [PartitionOffsets] out of the map
-/// drops the whole state of its partition at once. A thread that found the object just before can
-/// still use it, which has the same effect as using it before the removal.
+/// **Concurrency.** Any thread may mark and read. Taking a [PartitionOffsets] out of the map drops
+/// the whole state of its partition at once. A thread that found the object just before can still
+/// use it, which has the same effect as using it before the removal. An offset tracked during a
+/// removal can be dropped with the rest, so one thread does both: the consumer thread tracks, and
+/// Kafka calls the rebalance listener on it.
 final class OffsetLedger {
 
   /// By topic, then by partition number, which is how a record names its partition, so that finding
