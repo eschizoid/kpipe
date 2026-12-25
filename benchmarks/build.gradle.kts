@@ -121,7 +121,7 @@ jmh {
   resultFormat = jmhResultFormat
   resultsFile = jmhResultFile
 
-  jvmArgs = listOf("-Djava.io.tmpdir=$jmhTmpDir")
+  jvmArgs = listOf("-Djava.io.tmpdir=$jmhTmpDir", "-Xlog:gc*,gc+phases=debug,gc+age=trace:stdout")
 }
 
 tasks.withType<JavaCompile> {
