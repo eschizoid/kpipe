@@ -15,6 +15,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -185,6 +186,43 @@ class StartCloseRaceTest {
       assertEquals(List.of("start", "signalClosing", "close"), offsets.calls);
     } finally {
       closing.countDown();
+    }
+  }
+
+  /// While every carrier thread is busy, `start()` returns before the consumer thread has run at
+  /// all. A close at that point still goes through the whole shutdown.
+  @Test
+  void aCloseBeforeTheConsumerThreadFirstRunsIsAFullClose() throws Exception {
+    final var carriers = Runtime.getRuntime().availableProcessors();
+    final var occupied = new CountDownLatch(carriers);
+    final var free = new AtomicBoolean();
+    final var offsets = new RecordingOffsetManager(() -> {}) {
+      @Override
+      public void signalClosing() {
+        calls.add("signalClosing");
+        free.set(true);
+      }
+    };
+    final var kafka = new RewindableMockConsumer(List.of(record()), 1);
+    final var consumer = builder(kafka)
+      .withOffsetManager(offsets)
+      .withWaitForMessagesTimeout(Duration.ZERO)
+      .withThreadTerminationTimeout(Duration.ofSeconds(2))
+      .build();
+    try {
+      for (int i = 0; i < carriers; i++) Thread.startVirtualThread(() -> {
+        occupied.countDown();
+        while (!free.get()) Thread.onSpinWait();
+      });
+      assertTrue(occupied.await(WAIT.toSeconds(), TimeUnit.SECONDS));
+
+      consumer.start();
+      consumer.close();
+
+      assertEquals(List.of("start", "signalClosing", "close"), offsets.calls);
+      assertTrue(kafka.closed());
+    } finally {
+      free.set(true);
     }
   }
 
