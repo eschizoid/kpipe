@@ -197,7 +197,8 @@ final class FlushingOffsetManager implements OffsetManager {
 
 // Wire it up with the Provider form so the Kafka consumer is available when the manager is built.
 // Without an OffsetStore, KafkaOffsetManager.Builder requires a CommitExecutor — the seam that runs its periodic
-// commits on the consumer thread. Grab the one bound to this builder via getCommitExecutor().
+// commits on the consumer thread. Call getCommitExecutor() inside the lambda: it returns the one for the consumer being
+// built.
 final var builder = KPipeConsumer.builder()
   .withProperties(kafkaProps)
   .withTopic("orders")
