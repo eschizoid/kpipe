@@ -59,6 +59,20 @@ public class ParallelProcessingBenchmark {
 
   @Benchmark
   @OperationsPerInvocation(TARGET_MESSAGES)
+  public void kpipeNeverPauses(final ParallelProcessingBenchmarkInfrastructure.KpipeNeverPauses context) {
+    context.start();
+    ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("kpipeNeverPauses", context.processedCount());
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(TARGET_MESSAGES)
+  public void kpipeNarrowPause(final ParallelProcessingBenchmarkInfrastructure.KpipeNarrowPause context) {
+    context.start();
+    ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("kpipeNarrowPause", context.processedCount());
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(TARGET_MESSAGES)
   public void confluent(final ParallelProcessingBenchmarkInfrastructure.ConfluentInvocationContext context) {
     context.start();
     ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("confluent", context.processedCount());

@@ -313,7 +313,16 @@ public final class ParallelProcessingBenchmarkInfrastructure {
         .withTopic(TOPIC)
         .withPipeline(pipeline)
         .withProcessingMode(ProcessingMode.PARALLEL)
+        .withBackpressure(high(), low())
         .build();
+    }
+
+    long high() {
+      return 10_000;
+    }
+
+    long low() {
+      return 7_000;
     }
 
     void start() {
@@ -327,6 +336,24 @@ public final class ParallelProcessingBenchmarkInfrastructure {
 
     AtomicInteger processedCount() {
       return processedCount;
+    }
+  }
+
+  @State(Scope.Thread)
+  public static class KpipeNeverPauses extends KpipeInvocationContext {
+
+    @Override
+    long high() {
+      return 1_000_000;
+    }
+  }
+
+  @State(Scope.Thread)
+  public static class KpipeNarrowPause extends KpipeInvocationContext {
+
+    @Override
+    long low() {
+      return 9_500;
     }
   }
 
