@@ -64,8 +64,9 @@ key-ordered arms use the receiver defaults for these settings. Both grouped arms
 prefetch. All three use a 10,000-record active in-flight limit, matching KPipe's default high watermark, and the
 explicit `AcknowledgementQueueMode.COMPACT_EAGER`. This mode compacts contiguous completed acknowledgments and
 replenishes upstream demand when each record completes. KPipe releases processing capacity independently of ordered
-offset advancement too, but retains high/low watermark hysteresis (10,000/7,000). Historical captures may use different
-receiver settings; consult each capture's configuration notes when interpreting runtime comparisons.
+offset advancement too, and resumes fetching one poll below the limit (10,000/9,500). Captures up to 2026-12-24 ran with
+10,000/7,000. Historical captures may use different receiver settings; consult each capture's configuration notes when
+interpreting runtime comparisons.
 
 ### Which arms track and commit offsets
 

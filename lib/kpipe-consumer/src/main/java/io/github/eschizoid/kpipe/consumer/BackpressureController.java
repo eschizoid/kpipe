@@ -10,10 +10,16 @@ import java.util.function.LongSupplier;
 /// so a pause always ends. Consumer lag is not one: a paused consumer fetches nothing, so its lag
 /// cannot fall, and a pause on lag would never end. Lag is a metric, in [MetricsSnapshot#lag()].
 ///
-/// Two watermarks give hysteresis, so the consumer does not flap between the two states:
+/// Two watermarks decide it:
 ///
 /// * **High watermark** — at or above it, a running consumer pauses
 /// * **Low watermark** — at or below it, a paused consumer resumes
+///
+/// The high watermark is the limit. The gap down to the low watermark is how many records must
+/// finish before the consumer fetches again, so it is also capacity that stays unused while the
+/// consumer waits. A gap of one poll keeps the consumer at its limit: it resumes as soon as there
+/// is room for the records the next poll returns. A wider gap leaves fewer records in flight on
+/// average, and in `KEY_ORDERED` mode fewer keys with a record to run.
 ///
 /// @param highWatermark records in flight at or above which the consumer pauses
 /// @param lowWatermark records in flight at or below which it resumes; less than `highWatermark`
@@ -21,8 +27,9 @@ import java.util.function.LongSupplier;
 public record BackpressureController(long highWatermark, long lowWatermark, LongSupplier inFlight) {
   /// Default high watermark, at which the consumer pauses.
   public static final long DEFAULT_HIGH_WATERMARK = 10_000;
-  /// Default low watermark, at which the consumer resumes.
-  public static final long DEFAULT_LOW_WATERMARK = 7_000;
+  /// Default low watermark, at which the consumer resumes: one poll of Kafka's default
+  /// `max.poll.records` (500) below the high watermark.
+  public static final long DEFAULT_LOW_WATERMARK = 9_500;
 
   /// The action that the consumer should take based on the records in flight.
   public enum Action {

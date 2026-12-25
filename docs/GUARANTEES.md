@@ -132,8 +132,14 @@ that a batch sink reads through `RecordContext.currentBatch()`. Two rules hold w
 
 Enabled by default. KPipe counts the records in flight: being processed, queued behind their key, or buffered for a
 batch flush. At the high watermark (default 10,000) it pauses all assigned partitions; at the low watermark (default
-7,000) it resumes, and the gap between the two prevents oscillation. A paused consumer **keeps polling**: paused
-partitions fetch nothing, but the poll keeps the consumer's group membership alive (no `max.poll.interval.ms` eviction).
+9,500) it resumes. The default gap is one poll of `max.poll.records` (500), so a consumer at its limit fetches again as
+soon as there is room for the next poll and stays close to the limit. A wider gap makes pauses fewer and longer and
+leaves less in flight between them, which in `KEY_ORDERED` mode also means fewer keys with a record to run. If you raise
+`max.poll.records`, widen the gap to match. A paused consumer **keeps polling**: paused partitions fetch nothing, but
+the poll keeps the consumer's group membership alive (no `max.poll.interval.ms` eviction).
+
+A consumer that stays at its limit pauses after almost every poll. Each pause is counted in the metrics, and the
+`Backpressure triggered` log line appears at most once every 30 seconds, with the number of pauses since the last one.
 
 The count is the same in every processing mode, and only the consumer's own work brings it down, so a pause ends as that
 work finishes. Work that never finishes can hold it: more records than the low watermark stuck in your operators or

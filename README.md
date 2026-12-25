@@ -164,8 +164,8 @@ KPipe.json("orders", props)
 
 **When the consumer falls behind or stops**
 
-- **Backpressure.** On by default. Consumption pauses at 10,000 records in flight and resumes at 7,000. A paused
-  consumer keeps polling, so it keeps its place in the group.
+- **Backpressure.** On by default. Consumption pauses at 10,000 records in flight and resumes at 9,500, as soon as there
+  is room for another poll. A paused consumer keeps polling, so it keeps its place in the group.
 - **Graceful shutdown.** Closing the handle drains in-flight records, flushes batches and commits. Interrupted records
   are not marked processed, so they are redelivered and not lost.
 

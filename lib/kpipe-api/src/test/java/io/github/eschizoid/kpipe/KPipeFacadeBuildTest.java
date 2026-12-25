@@ -72,7 +72,7 @@ class KPipeFacadeBuildTest {
     assertEquals(BackpressureController.DEFAULT_HIGH_WATERMARK, stream.settings().backpressureHigh());
     assertEquals(BackpressureController.DEFAULT_LOW_WATERMARK, stream.settings().backpressureLow());
     assertEquals(10_000L, stream.settings().backpressureHigh());
-    assertEquals(7_000L, stream.settings().backpressureLow());
+    assertEquals(9_500L, stream.settings().backpressureLow());
   }
 
   @Test

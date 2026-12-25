@@ -5,13 +5,19 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.text.MessageFormat;
 import java.time.Duration;
 import java.util.EnumSet;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -239,6 +245,75 @@ class ConsumerHealthControllerTest {
     health.tickBackpressure();
     assertEquals(1, resumes.get(), "resume fires through the PauseLifecycleHook");
     assertFalse(health.isPaused());
+  }
+
+  @Test
+  void aConsumerThatKeepsPausingAtItsLimitLogsOnePauseAndOneReleasePerInterval() {
+    final var lines = new CopyOnWriteArrayList<String>();
+    final var handler = new Handler() {
+      @Override
+      public void publish(final LogRecord record) {
+        final var parameters = record.getParameters();
+        lines.add(record.getLevel() + " " + MessageFormat.format(record.getMessage(), parameters));
+      }
+
+      @Override
+      public void flush() {}
+
+      @Override
+      public void close() {}
+    };
+    final var logger = Logger.getLogger(ConsumerHealthController.class.getName());
+    logger.addHandler(handler);
+    try {
+      final var clock = new AtomicLong(1);
+      final var inflight = new AtomicInteger(0);
+      final var bp = new BackpressureController(10, 9, inflight::get);
+      final var health = new ConsumerHealthController(bp, null, scheduler, hook, hook, clock::get);
+      final Runnable pauseThenResume = () -> {
+        inflight.set(10);
+        health.tickBackpressure();
+        inflight.set(9);
+        health.tickBackpressure();
+      };
+
+      for (var cycle = 0; cycle < 5; cycle++) pauseThenResume.run();
+
+      assertEquals(5, hook.backpressurePauses, "every pause is still counted");
+      assertEquals(
+        1,
+        lines
+          .stream()
+          .filter(line -> line.startsWith("WARNING Backpressure triggered"))
+          .count()
+      );
+      assertEquals(
+        1,
+        lines
+          .stream()
+          .filter(line -> line.startsWith("INFO Backpressure resolved"))
+          .count()
+      );
+
+      clock.addAndGet(ConsumerHealthController.PAUSE_LOG_INTERVAL.toNanos());
+      pauseThenResume.run();
+
+      final var pauses = lines
+        .stream()
+        .filter(line -> line.startsWith("WARNING Backpressure triggered"))
+        .toList();
+      assertEquals(2, pauses.size(), "the next interval logs again");
+      assertTrue(pauses.getLast().contains("pauses since the last such line: 5"), pauses::getLast);
+      assertEquals(
+        2,
+        lines
+          .stream()
+          .filter(line -> line.startsWith("INFO Backpressure resolved"))
+          .count()
+      );
+    } finally {
+      logger.removeHandler(handler);
+    }
   }
 
   @Test

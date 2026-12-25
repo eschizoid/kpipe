@@ -57,7 +57,8 @@ inheritable-thread-local cost on a thread-per-record consumer. New per-record st
 ## §5 Backpressure
 
 `BackpressureController` decides from one signal in every processing mode: records in flight, buffered batch records
-included, with high/low watermarks to prevent thrashing. The rule behind it is that a pause may only wait for work the
+included, with a high watermark that is the limit and a low watermark one poll below it by default, so a consumer at its
+limit fetches again as soon as there is room for a poll. The rule behind it is that a pause may only wait for work the
 consumer holds itself. Never pause on consumer lag: a paused consumer fetches nothing, so its lag cannot fall and the
 pause never ends. When buffered records are what keeps the count above the low watermark,
 `KPipeConsumer.flushBatchesHoldingBackpressure` flushes them, because a paused consumer cannot fetch the records that
