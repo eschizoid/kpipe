@@ -76,8 +76,9 @@ pairs.
 
 ## The arms were still getting faster
 
-Three warmup iterations are not enough for any of the faster arms, and KPipe and the raw loop lose the most. The table
-shows thousands of records per second in the first and the last measured iteration, as the mean of the five forks.
+Three warmup iterations are not enough for any of the faster arms. With no work and at 1 ms, KPipe `PARALLEL` and the
+raw loop gain the most during the measurement. The table shows thousands of records per second in the first and the last
+measured iteration, as the mean of the five forks.
 
 | Runtime                               | workMicros=0 | workMicros=100 | workMicros=1000 |
 | ------------------------------------- | -----------: | -------------: | --------------: |
@@ -87,14 +88,14 @@ shows thousands of records per second in the first and the last measured iterati
 | KPipe `KEY_ORDERED`                   |    553 → 679 |      415 → 500 |       293 → 338 |
 | Atleon key-ordered                    |    632 → 704 |      437 → 499 |       325 → 356 |
 
-The throughput tables average all five iterations, so they describe the first 80 seconds of a consumer and not one that
-has been running for a long time. This capture cannot say where each arm levels off.
+The throughput tables average all five iterations, so they describe the first 80 seconds of a JVM, in which every
+consumer is new and reads 25,000 records. This capture cannot say where each arm levels off.
 
 ## With and without the forced collection
 
 A second run on the same day used `main` at `6ea1d745`, where JMH still forced a collection before each iteration.
-Everything else was the same, but it ran on another runner, which was up to 1.6 times as fast. Only the ratios can be
-compared.
+Everything else was the same, but it ran on another runner. Its throughput was up to 1.6 times as high, and the data
+does not show how much of that comes from the runner.
 
 | Ratio                                    | Forced collection | workMicros=0 | workMicros=100 | workMicros=1000 |
 | ---------------------------------------- | ----------------- | -----------: | -------------: | --------------: |
@@ -103,8 +104,13 @@ compared.
 | KPipe `KEY_ORDERED` ÷ Atleon key-ordered | no                |         0.91 |           0.97 |            0.93 |
 | KPipe `KEY_ORDERED` ÷ Atleon key-ordered | yes               |         0.86 |           0.94 |            0.90 |
 
-With the forced collection, Atleon led `PARALLEL` by 26% at 100 µs and by 23% at 1 ms, with the error bands apart. Each
-setting has one run, so part of the difference can come from the runner.
+In that run Atleon parallel led `PARALLEL` by 26% at 100 µs and by 23% at 1 ms, and Atleon key-ordered led `KEY_ORDERED`
+by 17% with no work and by 11% at 1 ms. The error bands are apart in all four pairs.
+
+These two runs cannot separate the setting from the runner. KPipe `PARALLEL` collected about three times as often in the
+run with the forced collection at 100 µs and 1 ms, but it spent at most 1.2% of the measured time collecting, which is
+too little to explain the difference by itself. Atleon's lead over `PARALLEL` at 100 µs is larger in the captures where
+the raw loop is faster, so "level" may hold only on runners as slow as this one.
 
 The run with the forced collection is [51877060597](https://github.com/eschizoid/kpipe/actions/runs/51877060597).
 
@@ -126,7 +132,8 @@ A third run measured 10 ms per record with the same settings as the main capture
 
 KPipe `PARALLEL` runs at 0.92 of Atleon parallel, and `KEY_ORDERED` at 0.99 of Atleon key-ordered. The error bands
 overlap in both pairs. The Confluent and Reactor arms process at most 100 records at a time, which allows at most 10,000
-records per second here. The run is [51877072359](https://github.com/eschizoid/kpipe/actions/runs/51877072359).
+records per second here and at most 100,000 at 1 ms. The run is
+[51877072359](https://github.com/eschizoid/kpipe/actions/runs/51877072359).
 
 ## Allocation (gc profiler)
 
