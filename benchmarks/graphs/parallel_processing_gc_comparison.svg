@@ -41,32 +41,84 @@
 <line x1="90" y1="186.0" x2="1130" y2="186.0" class="grid"/>
 <text x="82.0" y="190.0" class="small" text-anchor="end">1.00M</text>
 <line x1="90" y1="394" x2="1130" y2="394" class="axis"/>
-<rect x="475.0" y="223.0" width="40.0" height="171.0" fill="#14b8a6" rx="3"/>
-<line x1="495.0" y1="231.9" x2="495.0" y2="214.1" class="whisker"/>
-<line x1="490.0" y1="214.1" x2="500.0" y2="214.1" class="whisker"/>
-<text x="495.0" y="208.1" class="value" text-anchor="middle">822k</text>
-<rect x="521.0" y="286.1" width="40.0" height="107.9" fill="#22c55e" rx="3"/>
-<line x1="541.0" y1="288.5" x2="541.0" y2="283.8" class="whisker"/>
-<line x1="536.0" y1="283.8" x2="546.0" y2="283.8" class="whisker"/>
-<text x="541.0" y="277.8" class="value" text-anchor="middle">519k</text>
-<rect x="567.0" y="290.4" width="40.0" height="103.6" fill="#f59e0b" rx="3"/>
-<line x1="587.0" y1="291.8" x2="587.0" y2="289.0" class="whisker"/>
-<line x1="582.0" y1="289.0" x2="592.0" y2="289.0" class="whisker"/>
-<text x="587.0" y="283.0" class="value" text-anchor="middle">498k</text>
-<rect x="613.0" y="392.0" width="40.0" height="2.0" fill="#3b82f6" rx="3"/>
-<line x1="633.0" y1="392.0" x2="633.0" y2="392.0" class="whisker"/>
-<line x1="628.0" y1="392.0" x2="638.0" y2="392.0" class="whisker"/>
-<text x="633.0" y="386.0" class="value" text-anchor="middle">9.8k</text>
-<rect x="659.0" y="392.0" width="40.0" height="2.0" fill="#8b5cf6" rx="3"/>
-<line x1="679.0" y1="392.0" x2="679.0" y2="392.0" class="whisker"/>
-<line x1="674.0" y1="392.0" x2="684.0" y2="392.0" class="whisker"/>
-<text x="679.0" y="386.0" class="value" text-anchor="middle">9.8k</text>
-<rect x="705.0" y="393.1" width="40.0" height="0.9" fill="#64748b" rx="3"/>
-<line x1="725.0" y1="393.1" x2="725.0" y2="393.1" class="whisker"/>
-<line x1="720.0" y1="393.1" x2="730.0" y2="393.1" class="whisker"/>
-<text x="725.0" y="387.1" class="value" text-anchor="middle">4.5k</text>
-<text x="610.0" y="414.0" class="label" text-anchor="middle">10 ms per record</text>
-<text x="610.0" y="430.0" class="small" text-anchor="middle">a database query</text>
+<rect x="128.3" y="223.0" width="40.0" height="171.0" fill="#14b8a6" rx="3"/>
+<line x1="148.3" y1="231.9" x2="148.3" y2="214.1" class="whisker"/>
+<line x1="143.3" y1="214.1" x2="153.3" y2="214.1" class="whisker"/>
+<text x="148.3" y="208.1" class="value" text-anchor="middle">822k</text>
+<rect x="174.3" y="286.1" width="40.0" height="107.9" fill="#22c55e" rx="3"/>
+<line x1="194.3" y1="288.5" x2="194.3" y2="283.8" class="whisker"/>
+<line x1="189.3" y1="283.8" x2="199.3" y2="283.8" class="whisker"/>
+<text x="194.3" y="277.8" class="value" text-anchor="middle">519k</text>
+<rect x="220.3" y="290.4" width="40.0" height="103.6" fill="#f59e0b" rx="3"/>
+<line x1="240.3" y1="291.8" x2="240.3" y2="289.0" class="whisker"/>
+<line x1="235.3" y1="289.0" x2="245.3" y2="289.0" class="whisker"/>
+<text x="240.3" y="283.0" class="value" text-anchor="middle">498k</text>
+<rect x="266.3" y="392.0" width="40.0" height="2.0" fill="#3b82f6" rx="3"/>
+<line x1="286.3" y1="392.0" x2="286.3" y2="392.0" class="whisker"/>
+<line x1="281.3" y1="392.0" x2="291.3" y2="392.0" class="whisker"/>
+<text x="286.3" y="386.0" class="value" text-anchor="middle">9.8k</text>
+<rect x="312.3" y="392.0" width="40.0" height="2.0" fill="#8b5cf6" rx="3"/>
+<line x1="332.3" y1="392.0" x2="332.3" y2="392.0" class="whisker"/>
+<line x1="327.3" y1="392.0" x2="337.3" y2="392.0" class="whisker"/>
+<text x="332.3" y="386.0" class="value" text-anchor="middle">9.8k</text>
+<rect x="358.3" y="393.1" width="40.0" height="0.9" fill="#64748b" rx="3"/>
+<line x1="378.3" y1="393.1" x2="378.3" y2="393.1" class="whisker"/>
+<line x1="373.3" y1="393.1" x2="383.3" y2="393.1" class="whisker"/>
+<text x="378.3" y="387.1" class="value" text-anchor="middle">4.5k</text>
+<text x="263.3" y="414.0" class="label" text-anchor="middle">10 ms per record</text>
+<text x="263.3" y="430.0" class="small" text-anchor="middle">a database query</text>
+<rect x="475.0" y="322.9" width="40.0" height="71.1" fill="#14b8a6" rx="3"/>
+<line x1="495.0" y1="324.7" x2="495.0" y2="321.1" class="whisker"/>
+<line x1="490.0" y1="321.1" x2="500.0" y2="321.1" class="whisker"/>
+<text x="495.0" y="315.1" class="value" text-anchor="middle">342k</text>
+<rect x="521.0" y="363.6" width="40.0" height="30.4" fill="#22c55e" rx="3"/>
+<line x1="541.0" y1="363.9" x2="541.0" y2="363.3" class="whisker"/>
+<line x1="536.0" y1="363.3" x2="546.0" y2="363.3" class="whisker"/>
+<text x="541.0" y="357.3" class="value" text-anchor="middle">146k</text>
+<rect x="567.0" y="364.0" width="40.0" height="30.0" fill="#f59e0b" rx="3"/>
+<line x1="587.0" y1="364.1" x2="587.0" y2="363.8" class="whisker"/>
+<line x1="582.0" y1="363.8" x2="592.0" y2="363.8" class="whisker"/>
+<text x="587.0" y="357.8" class="value" text-anchor="middle">144k</text>
+<rect x="613.0" y="393.6" width="40.0" height="0.4" fill="#3b82f6" rx="3"/>
+<line x1="633.0" y1="393.6" x2="633.0" y2="393.6" class="whisker"/>
+<line x1="628.0" y1="393.6" x2="638.0" y2="393.6" class="whisker"/>
+<text x="633.0" y="387.6" class="value" text-anchor="middle">2k</text>
+<rect x="659.0" y="393.6" width="40.0" height="0.4" fill="#8b5cf6" rx="3"/>
+<line x1="679.0" y1="393.6" x2="679.0" y2="393.6" class="whisker"/>
+<line x1="674.0" y1="393.6" x2="684.0" y2="393.6" class="whisker"/>
+<text x="679.0" y="387.6" class="value" text-anchor="middle">2k</text>
+<rect x="705.0" y="393.3" width="40.0" height="0.7" fill="#64748b" rx="3"/>
+<line x1="725.0" y1="393.3" x2="725.0" y2="393.3" class="whisker"/>
+<line x1="720.0" y1="393.3" x2="730.0" y2="393.3" class="whisker"/>
+<text x="725.0" y="387.3" class="value" text-anchor="middle">3.5k</text>
+<text x="610.0" y="414.0" class="label" text-anchor="middle">50 ms per record</text>
+<text x="610.0" y="430.0" class="small" text-anchor="middle">an HTTP call</text>
+<rect x="821.7" y="351.3" width="40.0" height="42.7" fill="#14b8a6" rx="3"/>
+<line x1="841.7" y1="351.7" x2="841.7" y2="350.9" class="whisker"/>
+<line x1="836.7" y1="350.9" x2="846.7" y2="350.9" class="whisker"/>
+<text x="841.7" y="344.9" class="value" text-anchor="middle">205k</text>
+<rect x="867.7" y="377.8" width="40.0" height="16.2" fill="#22c55e" rx="3"/>
+<line x1="887.7" y1="377.8" x2="887.7" y2="377.7" class="whisker"/>
+<line x1="882.7" y1="377.7" x2="892.7" y2="377.7" class="whisker"/>
+<text x="887.7" y="371.7" class="value" text-anchor="middle">78.1k</text>
+<rect x="913.7" y="378.0" width="40.0" height="16.0" fill="#f59e0b" rx="3"/>
+<line x1="933.7" y1="378.1" x2="933.7" y2="377.9" class="whisker"/>
+<line x1="928.7" y1="377.9" x2="938.7" y2="377.9" class="whisker"/>
+<text x="933.7" y="371.9" class="value" text-anchor="middle">77k</text>
+<rect x="959.7" y="393.8" width="40.0" height="0.2" fill="#3b82f6" rx="3"/>
+<line x1="979.7" y1="393.8" x2="979.7" y2="393.8" class="whisker"/>
+<line x1="974.7" y1="393.8" x2="984.7" y2="393.8" class="whisker"/>
+<text x="979.7" y="387.8" class="value" text-anchor="middle">997</text>
+<rect x="1005.7" y="393.8" width="40.0" height="0.2" fill="#8b5cf6" rx="3"/>
+<line x1="1025.7" y1="393.8" x2="1025.7" y2="393.8" class="whisker"/>
+<line x1="1020.7" y1="393.8" x2="1030.7" y2="393.8" class="whisker"/>
+<text x="1025.7" y="387.8" class="value" text-anchor="middle">998</text>
+<rect x="1051.7" y="393.4" width="40.0" height="0.6" fill="#64748b" rx="3"/>
+<line x1="1071.7" y1="393.4" x2="1071.7" y2="393.4" class="whisker"/>
+<line x1="1066.7" y1="393.4" x2="1076.7" y2="393.4" class="whisker"/>
+<text x="1071.7" y="387.4" class="value" text-anchor="middle">2.9k</text>
+<text x="956.7" y="414.0" class="label" text-anchor="middle">100 ms per record</text>
+<text x="956.7" y="430.0" class="small" text-anchor="middle">a slow HTTP call</text>
 <rect x="30" y="462" width="1120" height="330" rx="10" class="panel"/>
 <text x="50.0" y="490.0" class="h2" text-anchor="start">Unordered: short work</text>
 <text x="50.0" y="508.0" class="small" text-anchor="start">records / second · higher is better · whiskers are JMH 99.9% error</text>
@@ -179,20 +231,48 @@
 <line x1="90" y1="928.0" x2="1130" y2="928.0" class="grid"/>
 <text x="82.0" y="932.0" class="small" text-anchor="end">80k</text>
 <line x1="90" y1="1106" x2="1130" y2="1106" class="axis"/>
-<rect x="544.0" y="936.2" width="40.0" height="169.8" fill="#22c55e" rx="3"/>
-<line x1="564.0" y1="936.7" x2="564.0" y2="935.6" class="whisker"/>
-<line x1="559.0" y1="935.6" x2="569.0" y2="935.6" class="whisker"/>
-<text x="564.0" y="929.6" class="value" text-anchor="middle">76.3k</text>
-<rect x="590.0" y="981.7" width="40.0" height="124.3" fill="#f59e0b" rx="3"/>
-<line x1="610.0" y1="982.0" x2="610.0" y2="981.4" class="whisker"/>
-<line x1="605.0" y1="981.4" x2="615.0" y2="981.4" class="whisker"/>
-<text x="610.0" y="975.4" class="value" text-anchor="middle">55.9k</text>
-<rect x="636.0" y="1084.3" width="40.0" height="21.7" fill="#3b82f6" rx="3"/>
-<line x1="656.0" y1="1084.3" x2="656.0" y2="1084.3" class="whisker"/>
-<line x1="651.0" y1="1084.3" x2="661.0" y2="1084.3" class="whisker"/>
-<text x="656.0" y="1078.3" class="value" text-anchor="middle">9.8k</text>
-<text x="610.0" y="1126.0" class="label" text-anchor="middle">10 ms per record</text>
-<text x="610.0" y="1142.0" class="small" text-anchor="middle">a database query</text>
+<rect x="197.3" y="936.2" width="40.0" height="169.8" fill="#22c55e" rx="3"/>
+<line x1="217.3" y1="936.7" x2="217.3" y2="935.6" class="whisker"/>
+<line x1="212.3" y1="935.6" x2="222.3" y2="935.6" class="whisker"/>
+<text x="217.3" y="929.6" class="value" text-anchor="middle">76.3k</text>
+<rect x="243.3" y="981.7" width="40.0" height="124.3" fill="#f59e0b" rx="3"/>
+<line x1="263.3" y1="982.0" x2="263.3" y2="981.4" class="whisker"/>
+<line x1="258.3" y1="981.4" x2="268.3" y2="981.4" class="whisker"/>
+<text x="263.3" y="975.4" class="value" text-anchor="middle">55.9k</text>
+<rect x="289.3" y="1084.3" width="40.0" height="21.7" fill="#3b82f6" rx="3"/>
+<line x1="309.3" y1="1084.3" x2="309.3" y2="1084.3" class="whisker"/>
+<line x1="304.3" y1="1084.3" x2="314.3" y2="1084.3" class="whisker"/>
+<text x="309.3" y="1078.3" class="value" text-anchor="middle">9.8k</text>
+<text x="263.3" y="1126.0" class="label" text-anchor="middle">10 ms per record</text>
+<text x="263.3" y="1142.0" class="small" text-anchor="middle">a database query</text>
+<rect x="544.0" y="1070.6" width="40.0" height="35.4" fill="#22c55e" rx="3"/>
+<line x1="564.0" y1="1070.7" x2="564.0" y2="1070.5" class="whisker"/>
+<line x1="559.0" y1="1070.5" x2="569.0" y2="1070.5" class="whisker"/>
+<text x="564.0" y="1064.5" class="value" text-anchor="middle">15.9k</text>
+<rect x="590.0" y="1080.5" width="40.0" height="25.5" fill="#f59e0b" rx="3"/>
+<line x1="610.0" y1="1080.5" x2="610.0" y2="1080.5" class="whisker"/>
+<line x1="605.0" y1="1080.5" x2="615.0" y2="1080.5" class="whisker"/>
+<text x="610.0" y="1074.5" class="value" text-anchor="middle">11.5k</text>
+<rect x="636.0" y="1101.6" width="40.0" height="4.4" fill="#3b82f6" rx="3"/>
+<line x1="656.0" y1="1101.6" x2="656.0" y2="1101.6" class="whisker"/>
+<line x1="651.0" y1="1101.6" x2="661.0" y2="1101.6" class="whisker"/>
+<text x="656.0" y="1095.6" class="value" text-anchor="middle">2k</text>
+<text x="610.0" y="1126.0" class="label" text-anchor="middle">50 ms per record</text>
+<text x="610.0" y="1142.0" class="small" text-anchor="middle">an HTTP call</text>
+<rect x="890.7" y="1088.2" width="40.0" height="17.8" fill="#22c55e" rx="3"/>
+<line x1="910.7" y1="1088.2" x2="910.7" y2="1088.2" class="whisker"/>
+<line x1="905.7" y1="1088.2" x2="915.7" y2="1088.2" class="whisker"/>
+<text x="910.7" y="1082.2" class="value" text-anchor="middle">8k</text>
+<rect x="936.7" y="1093.2" width="40.0" height="12.8" fill="#f59e0b" rx="3"/>
+<line x1="956.7" y1="1093.2" x2="956.7" y2="1093.1" class="whisker"/>
+<line x1="951.7" y1="1093.1" x2="961.7" y2="1093.1" class="whisker"/>
+<text x="956.7" y="1087.1" class="value" text-anchor="middle">5.8k</text>
+<rect x="982.7" y="1103.8" width="40.0" height="2.2" fill="#3b82f6" rx="3"/>
+<line x1="1002.7" y1="1103.8" x2="1002.7" y2="1103.8" class="whisker"/>
+<line x1="997.7" y1="1103.8" x2="1007.7" y2="1103.8" class="whisker"/>
+<text x="1002.7" y="1097.8" class="value" text-anchor="middle">996</text>
+<text x="956.7" y="1126.0" class="label" text-anchor="middle">100 ms per record</text>
+<text x="956.7" y="1142.0" class="small" text-anchor="middle">a slow HTTP call</text>
 <rect x="30" y="1174" width="1120" height="300" rx="10" class="panel"/>
 <text x="50.0" y="1202.0" class="h2" text-anchor="start">In order per key: short work</text>
 <text x="50.0" y="1220.0" class="small" text-anchor="start">records / second · higher is better · whiskers are JMH 99.9% error</text>
@@ -340,10 +420,10 @@
 <text x="918.0" y="1760.6" class="small" text-anchor="end">Confl. (KEY)</text>
 <rect x="926.0" y="1750.1" width="164.0" height="12.9" rx="2" fill="#3b82f6"/>
 <text x="1096.0" y="1760.6" class="value" text-anchor="start">114</text>
-<text x="30.0" y="1804.0" class="note" text-anchor="start">• Ratios at no work / 100 µs / 1 ms / 10 ms:</text>
-<text x="30.0" y="1822.0" class="note" text-anchor="start">  KPipe PARALLEL ÷ Atleon parallel 1.28x / 1.02x / 1.02x / 1.04x</text>
-<text x="30.0" y="1840.0" class="note" text-anchor="start">  KPipe KEY_ORDERED ÷ Atleon key-ordered 0.89x / 1.02x / 1.17x / 1.37x</text>
-<text x="30.0" y="1858.0" class="note" text-anchor="start">  KPipe PARALLEL ÷ raw 0.78x / 0.79x / 0.79x / 0.63x</text>
+<text x="30.0" y="1804.0" class="note" text-anchor="start">• Ratios at no work / 100 µs / 1 ms / 10 ms / 50 ms / 100 ms:</text>
+<text x="30.0" y="1822.0" class="note" text-anchor="start">  KPipe PARALLEL ÷ Atleon parallel 1.28x / 1.02x / 1.02x / 1.04x / 1.01x / 1.02x</text>
+<text x="30.0" y="1840.0" class="note" text-anchor="start">  KPipe KEY_ORDERED ÷ Atleon key-ordered 0.89x / 1.02x / 1.17x / 1.37x / 1.39x / 1.39x</text>
+<text x="30.0" y="1858.0" class="note" text-anchor="start">  KPipe PARALLEL ÷ raw 0.78x / 0.79x / 0.79x / 0.63x / 0.43x / 0.38x</text>
 <text x="30.0" y="1876.0" class="note" text-anchor="start">• Confluent PC and Reactor Kafka are set to process up to 100 records at once, KPipe and Atleon up to 10,000. With longer work, that setting decides most of the gap.</text>
 <text x="30.0" y="1894.0" class="note" text-anchor="start">• Each time per record is a run on its own machine when the captures are separate, so compare bars within a group.</text>
 <text x="30.0" y="1912.0" class="note" text-anchor="start">• Collections include those during the setup and teardown of each run, which take most of the time of some arms.</text>
