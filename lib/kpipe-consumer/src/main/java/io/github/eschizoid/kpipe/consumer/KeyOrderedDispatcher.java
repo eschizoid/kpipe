@@ -43,11 +43,10 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 /// key's worker — contends only on that key's monitor; workers for different keys never
 /// contend on monitors (they still share the `pending` counter). Map membership changes
 /// (insert on first dispatch for a key, remove on eviction) go through the
-/// `ConcurrentHashMap`, and eviction's
-/// empty-and-idle check runs inside `computeIfPresent` while holding the queue's monitor, so
-/// removal is atomic with respect to both enqueuers and the draining worker. Lock ordering is
-/// map-bin → queue monitor (eviction); dispatch and drain acquire the queue monitor only
-/// after any map operation completes, so no cycle exists.
+/// `ConcurrentHashMap`, and eviction's empty-and-idle check runs inside `computeIfPresent`
+/// while holding the queue's monitor, so removal is atomic with respect to both enqueuers and
+/// the draining worker. Lock ordering is map-bin → queue monitor (eviction); dispatch and
+/// drain acquire the queue monitor only after any map operation completes, so no cycle exists.
 ///
 /// **Evict-vs-enqueue race.** A dispatcher may obtain a queue reference just before eviction
 /// removes that queue from the map. Eviction marks the queue `dead` (under its monitor)
@@ -366,8 +365,8 @@ final class KeyOrderedDispatcher implements Dispatcher {
 
   /// Starts a worker that drains the queue until empty. Called while holding the queue's
   /// monitor, which the worker's first drain step acquires again, so the worker waits until the
-  /// dispatching thread releases it. The queue holds its worker before the thread starts, so
-  /// [#close()] can interrupt a worker that has not run its first statement yet.
+  /// dispatching thread releases it. [#close()] takes the same monitor to interrupt a worker, so
+  /// it sees either no worker or one that has started.
   private void startWorker(final KeyQueue queue) {
     final var worker = requireThread(workerFactory.newThread(() -> drain(queue)));
     queue.worker = worker;
