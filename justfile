@@ -76,7 +76,7 @@ bench mode="full" profilers="gc":
         ;;
       full|*)
         java -jar "$JAR" 'ParallelProcessingBenchmark' \
-          -wi 3 -i 5 -f 2 $PROF \
+          -wi 15 -i 5 -f 2 $PROF \
           -rf JSON -rff "$OUT.json" | tee "$OUT.log"
         ;;
     esac

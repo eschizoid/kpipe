@@ -20,9 +20,9 @@ Copy this file when publishing a fresh benchmark run. Fill in every section. If 
 
 | Parameter              | Value                                                 |
 | ---------------------- | ----------------------------------------------------- |
-| Warmup iterations      | 3 (default)                                           |
+| Warmup iterations      | 15 for `ParallelProcessingBenchmark`                  |
 | Measurement iterations | 5 (default)                                           |
-| Forks                  | 2 (recommended for publishing)                        |
+| Forks                  | 5 (recommended for publishing)                        |
 | Profilers              | `gc`                                                  |
 | Result format          | `JSON` (artifact attached: `results-YYYY-MM-DD.json`) |
 
@@ -30,15 +30,17 @@ Copy this file when publishing a fresh benchmark run. Fill in every section. If 
 
 ```bash
 ./gradlew :benchmarks:jmh \
-  -Pjmh.includes='ParallelProcessingBenchmark|ParallelProcessingLatencyBenchmark' \
-  -Pjmh.fork=2 \
+  -Pjmh.includes='ParallelProcessingBenchmark' \
+  -Pjmh.warmupIterations=15 \
+  -Pjmh.fork=5 \
   -Pjmh.profilers='gc' \
   -Pjmh.resultFormat=JSON
 ```
 
 ## Throughput — ParallelProcessingBenchmark
 
-Records / second, higher is better. `workMicros` is per-record simulated work via `LockSupport.parkNanos`.
+Records / second, higher is better. Each column is a separate CI run, so compare arms within a column. `workMicros` is
+per-record simulated work via `LockSupport.parkNanos`.
 
 | Runtime                     | workMicros=0 | workMicros=100 | workMicros=1000 |
 | --------------------------- | -----------: | -------------: | --------------: |
