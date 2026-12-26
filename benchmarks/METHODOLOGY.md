@@ -125,7 +125,12 @@ The Gradle JMH plugin is configured in `benchmarks/build.gradle.kts`. Defaults:
 | Benchmark mode         | `thrpt`              | n/a (per-benchmark)        |
 | Time unit              | `s`                  | n/a                        |
 | Failure handling       | `failOnError = true` | n/a                        |
+| Forced GC              | `forceGC = false`    | n/a                        |
 | Result format          | `TEXT`               | `-Pjmh.resultFormat=JSON`  |
+
+JMH can run a full garbage collection before each iteration. It is off, because a running Kafka consumer does not get
+one, and because it changes how often each arm collects while it is being measured. Every JMH capture up to and
+including 2026-12-24 had it on, so compare a later capture with those with care.
 
 Per-benchmark overrides:
 
