@@ -398,6 +398,10 @@ public final class KPipeConsumerBuilder {
   /// a pause source holds a pause and resumes any paused partition otherwise, so a partition
   /// paused directly through this consumer does not stay paused. Use [KPipeConsumer#pause()].
   ///
+  /// Set `group.protocol` in [#withProperties(Properties)] to the protocol this consumer uses. With
+  /// `classic`, `KEY_ORDERED` mode shares the in-flight limit between partitions. When it is not
+  /// set, KPipe cannot tell the protocol and leaves that out.
+  ///
   /// @param provider A supplier that returns a Consumer instance configured for processing
   ///     messages
   /// @return This builder instance for method chaining

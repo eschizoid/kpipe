@@ -23,6 +23,9 @@ import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /// How `KEY_ORDERED` mode shares the in-flight limit between partitions. Every record has its own
 /// key and stays in process until the test releases it, so the partitions of the records in process
@@ -49,13 +52,13 @@ class KeyOrderedPartitionShareTest {
   }
 
   @Test
-  void partitionsWithRecordsShareTheLimit() throws InterruptedException {
+  void thePollThatFillsTheLimitReadsThePartitionThatIsBehind() throws InterruptedException {
     consumer = consumer(kafka(PER_PARTITION, PER_PARTITION), "classic");
     consumer.start();
     awaitStarted(LIMIT);
 
-    assertEquals(LIMIT / 2, started(0));
-    assertEquals(LIMIT / 2, started(1));
+    assertEquals(LIMIT - POLL_SIZE, started(0));
+    assertEquals(POLL_SIZE, started(1));
   }
 
   @Test
@@ -109,7 +112,7 @@ class KeyOrderedPartitionShareTest {
 
     assertTrue(revoked.get(), "the first partition was taken away while a poll skipped it");
     assertTrue(consumer.isRunning());
-    assertEquals(LIMIT - POLL_SIZE, started(1));
+    assertEquals(POLL_SIZE, started(1));
   }
 
   /// The poll that skips a partition is not followed by one that fetches from it when a pause was
@@ -129,12 +132,15 @@ class KeyOrderedPartitionShareTest {
     consumer.start();
     TestAwaits.pollUntil(() -> kafka.paused().equals(Set.of(FIRST, SECOND)), AWAIT, "both partitions are paused");
 
-    assertEquals(POLL_SIZE, consumer.metrics().inFlight(), "nothing is fetched after the pause");
+    assertEquals(LIMIT - POLL_SIZE, consumer.metrics().inFlight(), "nothing is fetched after the pause");
   }
 
-  @Test
-  void onTheConsumerProtocolNoPartitionIsSkipped() throws InterruptedException {
-    consumer = consumer(kafka(PER_PARTITION, PER_PARTITION), "consumer");
+  /// The properties are the only way to know which protocol a supplied consumer uses.
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(strings = "consumer")
+  void unlessTheProtocolIsKnownToBeClassicNoPartitionIsSkipped(final String protocol) throws InterruptedException {
+    consumer = consumer(kafka(PER_PARTITION, PER_PARTITION), protocol);
     consumer.start();
     awaitStarted(LIMIT);
 
@@ -152,7 +158,7 @@ class KeyOrderedPartitionShareTest {
     final var properties = new Properties();
     properties.put("bootstrap.servers", "localhost:9092");
     properties.put("group.id", "test-group");
-    properties.put("group.protocol", protocol);
+    if (protocol != null) properties.put("group.protocol", protocol);
     properties.put("max.poll.records", String.valueOf(POLL_SIZE));
     return KPipeConsumer.builder()
       .withProperties(properties)

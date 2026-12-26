@@ -124,8 +124,8 @@ public class KPipeConsumer implements AutoCloseable {
   private final Set<String> deniedTopics = new HashSet<>();
   /// Whether the consumer uses Kafka's `consumer` group protocol rather than `classic`.
   private final boolean consumerGroupProtocol;
-  /// Shares the in-flight limit between partitions, or null when polls take whatever the client
-  /// returns. Consumer thread only.
+  /// Chooses the partitions a poll skips when the in-flight limit is nearly reached, or null when
+  /// every poll takes whatever the client returns. Consumer thread only.
   private final PartitionBalancer balancer;
   /// Whether this consumer has been assigned a partition since it started. Consumer thread only.
   private boolean everAssigned;
@@ -309,11 +309,18 @@ public class KPipeConsumer implements AutoCloseable {
         String.valueOf(builder.kafkaProps.get(ConsumerConfig.GROUP_PROTOCOL_CONFIG))
       );
       // On the `consumer` protocol each lag reading waits for the client's network thread, and the
-      // assignment can change between two calls, so pausing a partition can throw.
+      // assignment can change between two calls, so pausing a partition can throw. Only the
+      // properties tell which protocol a supplied consumer uses, so there they have to say so.
+      final var classicProtocol =
+        builder.consumerProvider == null
+          ? !consumerGroupProtocol
+          : "classic".equalsIgnoreCase(builder.kafkaProps.getProperty(ConsumerConfig.GROUP_PROTOCOL_CONFIG));
       this.balancer =
-        processingMode == ProcessingMode.KEY_ORDERED && !consumerGroupProtocol
+        processingMode == ProcessingMode.KEY_ORDERED && classicProtocol
           ? new PartitionBalancer(
               (int) numberOr(500, ConsumerConfig.MAX_POLL_RECORDS_CONFIG, builder.kafkaProps),
+              settings.backpressureHigh(),
+              this::inFlight,
               this::wakeIfBackpressureDrained
             )
           : null;
