@@ -16,12 +16,19 @@ import org.junit.jupiter.api.Test;
 class PartitionBalancerTest {
 
   private static final int POLL_SIZE = 10;
+  private static final int LIMIT = 100;
   private static final TopicPartition FIRST = new TopicPartition("orders", 0);
   private static final TopicPartition SECOND = new TopicPartition("orders", 1);
   private static final TopicPartition OTHER_TOPIC = new TopicPartition("payments", 0);
 
+  private long inFlight = LIMIT - POLL_SIZE;
   private final AtomicInteger completions = new AtomicInteger();
-  private final PartitionBalancer balancer = new PartitionBalancer(POLL_SIZE, completions::incrementAndGet);
+  private final PartitionBalancer balancer = new PartitionBalancer(
+    POLL_SIZE,
+    LIMIT,
+    () -> inFlight,
+    completions::incrementAndGet
+  );
   private final MockConsumer<byte[], byte[]> kafka = new MockConsumer<>("earliest");
 
   @BeforeEach
@@ -37,6 +44,15 @@ class PartitionBalancerTest {
     start(FIRST, POLL_SIZE);
 
     assertEquals(List.of(FIRST), balancer.ahead(kafka));
+  }
+
+  /// Skipping a partition with slow records while there is room for more would leave it unused.
+  @Test
+  void nothingIsSkippedWhileTheNextPollCannotFillTheLimit() {
+    inFlight = LIMIT - POLL_SIZE - 1;
+    start(FIRST, LIMIT - POLL_SIZE - 1);
+
+    assertEquals(List.of(), balancer.ahead(kafka));
   }
 
   @Test
