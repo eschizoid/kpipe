@@ -74,11 +74,28 @@ KPipe `PARALLEL` leads Atleon parallel by 11% with no work, where the error band
 key-ordered leads KPipe `KEY_ORDERED` by 8% at 1 ms. The error bands of the two libraries overlap in the other four
 pairs.
 
-## The arms were still getting faster
+## The arms are not equally warm
 
-Three warmup iterations are not enough for any of the faster arms. With no work and at 1 ms, KPipe `PARALLEL` and the
-raw loop gain the most during the measurement. The table shows thousands of records per second in the first and the last
-measured iteration, as the mean of the five forks.
+An invocation is one run of 25,000 records with a new consumer. The benchmark waits for some arms to close their
+consumer after each invocation, and not for others. Closing takes about half a second for KPipe and the raw loop, and
+JMH does not measure it, but it uses up the iteration. An iteration of 10 seconds therefore holds about 18 invocations
+of KPipe and the raw loop, and 132 to 257 of Atleon. After three warmup iterations, KPipe has run about 54 times and
+Atleon about 400 to 770 times.
+
+| Runtime                                 | Invocations per iteration at 0 / 100 / 1000 µs | Measured share of the iteration |
+| --------------------------------------- | ---------------------------------------------: | ------------------------------: |
+| Raw `KafkaConsumer` + virtual threads   |                                   19 / 19 / 19 |                         5 to 8% |
+| KPipe `PARALLEL`                        |                                   18 / 18 / 18 |                        7 to 10% |
+| KPipe `KEY_ORDERED`                     |                                   18 / 18 / 18 |                        7 to 14% |
+| Confluent Parallel Consumer `UNORDERED` |                                   17 / 17 / 17 |                       37 to 62% |
+| Atleon parallel                         |                                215 / 178 / 178 |                             95% |
+| Atleon key-ordered                      |                                257 / 180 / 132 |                       94 to 96% |
+| Reactor Kafka                           |                                 241 / 130 / 34 |                       94 to 99% |
+
+These counts come from the bytes allocated per second and per record.
+
+All of the faster arms were still speeding up during the measurement. The table shows thousands of records per second in
+the first and the last measured iteration, as the mean of the five forks.
 
 | Runtime                               | workMicros=0 | workMicros=100 | workMicros=1000 |
 | ------------------------------------- | -----------: | -------------: | --------------: |
@@ -88,8 +105,8 @@ measured iteration, as the mean of the five forks.
 | KPipe `KEY_ORDERED`                   |    553 → 679 |      415 → 500 |       293 → 338 |
 | Atleon key-ordered                    |    632 → 704 |      437 → 499 |       325 → 356 |
 
-The throughput tables average all five iterations, so they describe the first 80 seconds of a JVM, in which every
-consumer is new and reads 25,000 records. This capture cannot say where each arm levels off.
+So the comparison with Atleon in this capture is between a KPipe that has just started and an Atleon that has run about
+ten times as often. The capture cannot say how the two compare once both are warm.
 
 ## With and without the forced collection
 
@@ -107,10 +124,11 @@ does not show how much of that comes from the runner.
 In that run Atleon parallel led `PARALLEL` by 26% at 100 µs and by 23% at 1 ms, and Atleon key-ordered led `KEY_ORDERED`
 by 17% with no work and by 11% at 1 ms. The error bands are apart in all four pairs.
 
-These two runs cannot separate the setting from the runner. KPipe `PARALLEL` collected about three times as often in the
-run with the forced collection at 100 µs and 1 ms, but it spent at most 1.2% of the measured time collecting, which is
-too little to explain the difference by itself. Atleon's lead over `PARALLEL` at 100 µs is larger in the captures where
-the raw loop is faster, so "level" may hold only on runners as slow as this one.
+These two runs cannot separate the setting from the runner. At 100 µs and 1 ms, KPipe `PARALLEL` collected 2.6 to 3.2
+times as often in the run with the forced collection. It spent 1.2% of the 250 seconds collecting there, but only about
+8% of those seconds are measured for KPipe, so collections may have taken up to 15% of its measured time. Atleon's lead
+over `PARALLEL` at 100 µs is larger in the captures where the raw loop is faster, so "level" may hold only on runners as
+slow as this one.
 
 The run with the forced collection is [51877060597](https://github.com/eschizoid/kpipe/actions/runs/51877060597).
 
@@ -153,14 +171,17 @@ records per second here and at most 100,000 at 1 ms. The run is
 
 Each KPipe mode allocates less than the Atleon arm with the same ordering at every delay, at 0.76 to 0.94 of it.
 
-Time spent collecting garbage during the 250 measured seconds, in milliseconds:
+Time spent collecting garbage, in milliseconds per million records. It includes collections during the setup and the
+teardown of each invocation, which take most of the time of the KPipe arms.
 
 | Runtime             | workMicros=0 | workMicros=100 | workMicros=1000 |
 | ------------------- | -----------: | -------------: | --------------: |
-| KPipe `PARALLEL`    |          530 |          1,530 |           1,583 |
-| Atleon parallel     |        7,404 |          7,659 |           7,547 |
-| KPipe `KEY_ORDERED` |          489 |          1,022 |             925 |
-| Atleon key-ordered  |        8,192 |          6,006 |           4,675 |
+| KPipe `PARALLEL`    |           46 |            137 |             142 |
+| Atleon parallel     |           55 |             69 |              68 |
+| KPipe `KEY_ORDERED` |           43 |             90 |              83 |
+| Atleon key-ordered  |           51 |             53 |              57 |
+
+KPipe spends less time per record than Atleon with no work, and more at 100 µs and 1 ms.
 
 ## Not in this capture
 

@@ -54,6 +54,20 @@ PER_KEY = ["kpipeKeyOrdered", "atleonKey", "confluentKey"]
 WORK = [0, 100, 1000]
 WORK_NOTE = {0: "pure framework overhead", 100: "local enrichment", 1000: "blocking I/O round trip"}
 
+
+
+def million_records(e, metrics):
+    """Millions of records an arm processed in the measured iterations, over all forks.
+
+    Setup and teardown run inside an iteration without being measured, and their share differs between arms, so the
+    score times the iteration time overstates it. Bytes allocated per second and per record give it directly.
+    """
+    value, unit = e["measurementTime"].split()
+    assert unit == "s", f"expected a measurement time in seconds, got {e['measurementTime']!r}"
+    seconds = float(value) * e["measurementIterations"] * e["forks"]
+    return metrics["gc.alloc.rate"]["score"] * 1024 * 1024 * seconds / metrics["gc.alloc.rate.norm"]["score"] / 1e6
+
+
 res = {}
 for e in data:
     if "ParallelProcessingBenchmark." not in e["benchmark"] or e["mode"] != "thrpt":
@@ -67,8 +81,8 @@ for e in data:
         "score": pm["score"],
         "err": pm["scoreError"] if isinstance(pm["scoreError"], (int, float)) else 0.0,
         "alloc": sm.get("gc.alloc.rate.norm", {}).get("score"),
-        "count": sm.get("gc.count", {}).get("score"),
-        "time": sm.get("gc.time", {}).get("score"),
+        "count": sm.get("gc.count", {}).get("score", 0) / million_records(e, sm),
+        "time": sm.get("gc.time", {}).get("score", 0) / million_records(e, sm),
     }
 missing = [(a, w) for a in UNORDERED + PER_KEY for w in WORK if (a, w) not in res]
 assert not missing, f"missing results: {missing}"
@@ -198,8 +212,8 @@ gc_arms = UNORDERED + PER_KEY
 pw = (W - 60 - 2 * 20) / 3
 hbar_panel(30, 848, pw, 230, "gc.alloc.rate.norm (B/op)", "bytes allocated per record · lower is better",
            "alloc", gc_arms)
-hbar_panel(30 + pw + 20, 848, pw, 230, "gc.count", "GC events in the measurement window", "count", gc_arms)
-hbar_panel(30 + 2 * (pw + 20), 848, pw, 230, "gc.time (ms)", "GC time in the measurement window", "time", gc_arms)
+hbar_panel(30 + pw + 20, 848, pw, 230, "Collections", "GC events per million records · lower is better", "count", gc_arms)
+hbar_panel(30 + 2 * (pw + 20), 848, pw, 230, "Collection time (ms)", "GC time per million records · lower is better", "time", gc_arms)
 
 r = lambda a, w: res[(a, w)]["score"]
 
@@ -220,7 +234,7 @@ notes = [
     f"• KPipe ÷ Atleon: {per_work('kpipe', 'atleonParallel')} unordered, {per_work('kpipeKeyOrdered', 'atleonKey')} "
     f"per key. KPipe ÷ raw: {per_work('kpipe', 'raw')}.",
     f"• KPipe KEY_ORDERED ÷ Confluent PC KEY: {per_work('kpipeKeyOrdered', 'confluentKey')}.",
-    "• gc.count and gc.time are totals for the measurement window, so faster arms run more invocations and collect more.",
+    "• Collections include those during the setup and teardown of each run, which take most of the time of some arms.",
     "  Per-partition arms and the single-threaded baseline are omitted: different guarantee. "
     f"Full table: {os.path.relpath(os.path.splitext(os.path.abspath(SRC))[0] + '.md', REPO_ROOT)}",
 ]

@@ -140,8 +140,9 @@ The M3 Max capture and the CI captures disagree on how far apart the two are. On
 [2026-12-26 capture](results/2026-12-26/2026-12-26-ci-parallel.md). Atleon ran at 1.18× KPipe in the
 [2026-12-24 capture](results/2026-12-24/2026-12-24-ci-parallel.md), and at 1.23× to 1.26× KPipe in a second run on
 2026-12-26, which is on the same page. JMH forced a garbage collection before each iteration in both of those runs, and
-every fast arm had a higher throughput in both, so the data does not show which of the two made the difference. The
-cause of the M3 Max gap is not known yet. The CI captures are the reference for the numbers we report; see
+the raw loop ran 15 to 58% faster in both, so the data does not separate the setting from the runner. In all of these CI
+captures Atleon has run about ten times as often as KPipe when the measurement starts; the 2026-12-26 page explains why.
+The cause of the M3 Max gap is not known yet. The CI captures are the reference for the numbers we report; see
 [Which capture is the reference](METHODOLOGY.md#which-capture-is-the-reference).
 
 Captured runs live in [`results/`](results), grouped into one folder per day (`results/YYYY-MM-DD/`), with one dated

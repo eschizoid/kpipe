@@ -213,68 +213,68 @@
 <rect x="166" y="1056.1" width="164.0" height="12.9" rx="2" fill="#3b82f6"/>
 <text x="336.0" y="1066.6" class="value" text-anchor="start">3,617</text>
 <rect x="410.0" y="848" width="360.0" height="230" rx="10" class="panel"/>
-<text x="426.0" y="872.0" class="h3" text-anchor="start">gc.count</text>
-<text x="426.0" y="888.0" class="small" text-anchor="start">GC events in the measurement window</text>
-<text x="538.0" y="915.4" class="small" text-anchor="end">Share</text>
-<rect x="546.0" y="905.0" width="15.9" height="12.9" rx="2" fill="#64748b"/>
-<text x="567.9" y="915.4" class="value" text-anchor="start">47</text>
-<text x="538.0" y="934.3" class="small" text-anchor="end">KPipe KEY_ORDERED</text>
-<rect x="546.0" y="923.9" width="90.8" height="12.9" rx="2" fill="#22c55e"/>
-<text x="642.8" y="934.3" class="value" text-anchor="start">268</text>
-<text x="538.0" y="953.2" class="small" text-anchor="end">KPipe PARALLEL</text>
-<rect x="546.0" y="942.8" width="97.2" height="12.9" rx="2" fill="#22c55e"/>
-<text x="649.2" y="953.2" class="value" text-anchor="start">287</text>
-<text x="538.0" y="972.1" class="small" text-anchor="end">Raw + VT</text>
-<rect x="546.0" y="961.7" width="101.3" height="12.9" rx="2" fill="#14b8a6"/>
-<text x="653.3" y="972.1" class="value" text-anchor="start">299</text>
-<text x="538.0" y="991.0" class="small" text-anchor="end">Atleon key-ordered</text>
-<rect x="546.0" y="980.6" width="124.0" height="12.9" rx="2" fill="#f59e0b"/>
-<text x="676.0" y="991.0" class="value" text-anchor="start">366</text>
-<text x="538.0" y="1009.9" class="small" text-anchor="end">Confl. (UNORDERED)</text>
-<rect x="546.0" y="999.4" width="130.1" height="12.9" rx="2" fill="#3b82f6"/>
-<text x="682.1" y="1009.9" class="value" text-anchor="start">384</text>
-<text x="538.0" y="1028.8" class="small" text-anchor="end">Atleon parallel</text>
-<rect x="546.0" y="1018.3" width="135.5" height="12.9" rx="2" fill="#f59e0b"/>
-<text x="687.5" y="1028.8" class="value" text-anchor="start">400</text>
+<text x="426.0" y="872.0" class="h3" text-anchor="start">Collections</text>
+<text x="426.0" y="888.0" class="small" text-anchor="start">GC events per million records · lower is better</text>
+<text x="538.0" y="915.4" class="small" text-anchor="end">Atleon key-ordered</text>
+<rect x="546.0" y="905.0" width="9.2" height="12.9" rx="2" fill="#f59e0b"/>
+<text x="561.2" y="915.4" class="value" text-anchor="start">2</text>
+<text x="538.0" y="934.3" class="small" text-anchor="end">Atleon parallel</text>
+<rect x="546.0" y="923.9" width="11.9" height="12.9" rx="2" fill="#f59e0b"/>
+<text x="563.9" y="934.3" class="value" text-anchor="start">3</text>
+<text x="538.0" y="953.2" class="small" text-anchor="end">Reactor Kafka</text>
+<rect x="546.0" y="942.8" width="12.9" height="12.9" rx="2" fill="#8b5cf6"/>
+<text x="564.9" y="953.2" class="value" text-anchor="start">3</text>
+<text x="538.0" y="972.1" class="small" text-anchor="end">KPipe KEY_ORDERED</text>
+<rect x="546.0" y="961.7" width="94.3" height="12.9" rx="2" fill="#22c55e"/>
+<text x="646.3" y="972.1" class="value" text-anchor="start">23</text>
+<text x="538.0" y="991.0" class="small" text-anchor="end">KPipe PARALLEL</text>
+<rect x="546.0" y="980.6" width="101.2" height="12.9" rx="2" fill="#22c55e"/>
+<text x="653.2" y="991.0" class="value" text-anchor="start">25</text>
+<text x="538.0" y="1009.9" class="small" text-anchor="end">Raw + VT</text>
+<rect x="546.0" y="999.4" width="103.3" height="12.9" rx="2" fill="#14b8a6"/>
+<text x="655.3" y="1009.9" class="value" text-anchor="start">26</text>
+<text x="538.0" y="1028.8" class="small" text-anchor="end">Confl. (UNORDERED)</text>
+<rect x="546.0" y="1018.3" width="142.0" height="12.9" rx="2" fill="#3b82f6"/>
+<text x="694.0" y="1028.8" class="value" text-anchor="start">35</text>
 <text x="538.0" y="1047.7" class="small" text-anchor="end">Confl. (KEY)</text>
-<rect x="546.0" y="1037.2" width="137.6" height="12.9" rx="2" fill="#3b82f6"/>
-<text x="689.6" y="1047.7" class="value" text-anchor="start">406</text>
-<text x="538.0" y="1066.6" class="small" text-anchor="end">Reactor Kafka</text>
-<rect x="546.0" y="1056.1" width="164.0" height="12.9" rx="2" fill="#8b5cf6"/>
-<text x="716.0" y="1066.6" class="value" text-anchor="start">484</text>
+<rect x="546.0" y="1037.2" width="151.8" height="12.9" rx="2" fill="#3b82f6"/>
+<text x="703.8" y="1047.7" class="value" text-anchor="start">38</text>
+<text x="538.0" y="1066.6" class="small" text-anchor="end">Share</text>
+<rect x="546.0" y="1056.1" width="164.0" height="12.9" rx="2" fill="#64748b"/>
+<text x="716.0" y="1066.6" class="value" text-anchor="start">41</text>
 <rect x="790.0" y="848" width="360.0" height="230" rx="10" class="panel"/>
-<text x="806.0" y="872.0" class="h3" text-anchor="start">gc.time (ms)</text>
-<text x="806.0" y="888.0" class="small" text-anchor="start">GC time in the measurement window</text>
-<text x="918.0" y="915.4" class="small" text-anchor="end">Share</text>
-<rect x="926.0" y="905.0" width="2.8" height="12.9" rx="2" fill="#64748b"/>
-<text x="934.8" y="915.4" class="value" text-anchor="start">140</text>
+<text x="806.0" y="872.0" class="h3" text-anchor="start">Collection time (ms)</text>
+<text x="806.0" y="888.0" class="small" text-anchor="start">GC time per million records · lower is better</text>
+<text x="918.0" y="915.4" class="small" text-anchor="end">Reactor Kafka</text>
+<rect x="926.0" y="905.0" width="27.8" height="12.9" rx="2" fill="#8b5cf6"/>
+<text x="959.8" y="915.4" class="value" text-anchor="start">22</text>
 <text x="918.0" y="934.3" class="small" text-anchor="end">Raw + VT</text>
-<rect x="926.0" y="923.9" width="9.1" height="12.9" rx="2" fill="#14b8a6"/>
-<text x="941.1" y="934.3" class="value" text-anchor="start">457</text>
+<rect x="926.0" y="923.9" width="49.5" height="12.9" rx="2" fill="#14b8a6"/>
+<text x="981.5" y="934.3" class="value" text-anchor="start">39</text>
 <text x="918.0" y="953.2" class="small" text-anchor="end">KPipe KEY_ORDERED</text>
-<rect x="926.0" y="942.8" width="9.8" height="12.9" rx="2" fill="#22c55e"/>
-<text x="941.8" y="953.2" class="value" text-anchor="start">489</text>
+<rect x="926.0" y="942.8" width="54.0" height="12.9" rx="2" fill="#22c55e"/>
+<text x="986.0" y="953.2" class="value" text-anchor="start">43</text>
 <text x="918.0" y="972.1" class="small" text-anchor="end">KPipe PARALLEL</text>
-<rect x="926.0" y="961.7" width="10.6" height="12.9" rx="2" fill="#22c55e"/>
-<text x="942.6" y="972.1" class="value" text-anchor="start">530</text>
-<text x="918.0" y="991.0" class="small" text-anchor="end">Confl. (UNORDERED)</text>
-<rect x="926.0" y="980.6" width="23.6" height="12.9" rx="2" fill="#3b82f6"/>
-<text x="955.6" y="991.0" class="value" text-anchor="start">1,177</text>
-<text x="918.0" y="1009.9" class="small" text-anchor="end">Confl. (KEY)</text>
-<rect x="926.0" y="999.4" width="28.0" height="12.9" rx="2" fill="#3b82f6"/>
-<text x="960.0" y="1009.9" class="value" text-anchor="start">1,397</text>
-<text x="918.0" y="1028.8" class="small" text-anchor="end">Reactor Kafka</text>
-<rect x="926.0" y="1018.3" width="66.4" height="12.9" rx="2" fill="#8b5cf6"/>
-<text x="998.4" y="1028.8" class="value" text-anchor="start">3,315</text>
-<text x="918.0" y="1047.7" class="small" text-anchor="end">Atleon parallel</text>
-<rect x="926.0" y="1037.2" width="148.2" height="12.9" rx="2" fill="#f59e0b"/>
-<text x="1080.2" y="1047.7" class="value" text-anchor="start">7,404</text>
-<text x="918.0" y="1066.6" class="small" text-anchor="end">Atleon key-ordered</text>
-<rect x="926.0" y="1056.1" width="164.0" height="12.9" rx="2" fill="#f59e0b"/>
-<text x="1096.0" y="1066.6" class="value" text-anchor="start">8,192</text>
+<rect x="926.0" y="961.7" width="58.7" height="12.9" rx="2" fill="#22c55e"/>
+<text x="990.7" y="972.1" class="value" text-anchor="start">46</text>
+<text x="918.0" y="991.0" class="small" text-anchor="end">Atleon key-ordered</text>
+<rect x="926.0" y="980.6" width="64.3" height="12.9" rx="2" fill="#f59e0b"/>
+<text x="996.3" y="991.0" class="value" text-anchor="start">51</text>
+<text x="918.0" y="1009.9" class="small" text-anchor="end">Atleon parallel</text>
+<rect x="926.0" y="999.4" width="69.4" height="12.9" rx="2" fill="#f59e0b"/>
+<text x="1001.4" y="1009.9" class="value" text-anchor="start">55</text>
+<text x="918.0" y="1028.8" class="small" text-anchor="end">Confl. (UNORDERED)</text>
+<rect x="926.0" y="1018.3" width="136.6" height="12.9" rx="2" fill="#3b82f6"/>
+<text x="1068.6" y="1028.8" class="value" text-anchor="start">108</text>
+<text x="918.0" y="1047.7" class="small" text-anchor="end">Share</text>
+<rect x="926.0" y="1037.2" width="153.3" height="12.9" rx="2" fill="#64748b"/>
+<text x="1085.3" y="1047.7" class="value" text-anchor="start">122</text>
+<text x="918.0" y="1066.6" class="small" text-anchor="end">Confl. (KEY)</text>
+<rect x="926.0" y="1056.1" width="164.0" height="12.9" rx="2" fill="#3b82f6"/>
+<text x="1096.0" y="1066.6" class="value" text-anchor="start">130</text>
 <text x="30.0" y="1110.0" class="note" text-anchor="start">• Unordered, records/s at workMicros 0 / 100 / 1000: KPipe 631k / 455k / 459k, Atleon 569k / 468k / 467k, raw 864k / 593k / 576k.</text>
 <text x="30.0" y="1130.0" class="note" text-anchor="start">• KPipe ÷ Atleon: 1.11x / 0.97x / 0.98x unordered, 0.91x / 0.97x / 0.93x per key. KPipe ÷ raw: 0.73x / 0.77x / 0.80x.</text>
 <text x="30.0" y="1150.0" class="note" text-anchor="start">• KPipe KEY_ORDERED ÷ Confluent PC KEY: 6.29x / 4.84x / 5.19x.</text>
-<text x="30.0" y="1170.0" class="note" text-anchor="start">• gc.count and gc.time are totals for the measurement window, so faster arms run more invocations and collect more.</text>
+<text x="30.0" y="1170.0" class="note" text-anchor="start">• Collections include those during the setup and teardown of each run, which take most of the time of some arms.</text>
 <text x="30.0" y="1190.0" class="note" text-anchor="start">  Per-partition arms and the single-threaded baseline are omitted: different guarantee. Full table: benchmarks/results/2026-12-26/2026-12-26-ci-parallel.md</text>
 </svg>

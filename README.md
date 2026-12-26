@@ -222,8 +222,10 @@ KPipe runs 4 to 7 times faster than Confluent Parallel Consumer. Atleon is the c
 run, `PARALLEL` is 11% faster than Atleon when records carry no work, with the error ranges only just apart, and level
 with it at 100 µs and 1 ms. `KEY_ORDERED` is level with Atleon's key-ordered mode with no work and at 100 µs, and Atleon
 is 8% faster at 1 ms. A second run on the same day, with JMH forcing garbage collections and on another machine, had
-Atleon 23 to 26% ahead of `PARALLEL` at 100 µs and 1 ms. KPipe allocates less memory per record than Atleon at every
-load. Thousands of records per second in the reference run, all runtimes on the same machine:
+Atleon 23 to 26% ahead of `PARALLEL` at 100 µs and 1 ms. The benchmark also gives Atleon about ten times as many warmup
+runs as KPipe, so these figures do not show how the two compare once both are warm. KPipe allocates less memory per
+record than Atleon at every load. Thousands of records per second in the reference run, all runtimes on the same
+machine:
 
 | Runtime                                 | 0 µs work per record |   100 µs |     1 ms |
 | --------------------------------------- | -------------------: | -------: | -------: |
