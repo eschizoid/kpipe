@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Render the competitive ParallelProcessingBenchmark graph from a gc-profiled JMH results JSON.
+"""Render the competitive ParallelProcessingBenchmark graph from gc-profiled JMH results JSON.
 
     python3 benchmarks/graphs/render_parallel_processing_graph.py \
       benchmarks/results/2026-10-12/2026-10-12-full-suite.json \
       --host "Apple M3 Max" --capture "2026-10-12 (Atleon rerun 2026-10-13)"
+
+Pass one file per workMicros value when each value is a run of its own. The runs must use the same JMH settings and JDK.
+The arms of one value must come from one file, because they are compared with each other.
 
 Standard library only. JDK, forks and iterations come from the JSON; the host and capture label
 do not, because JMH does not record them.
@@ -23,7 +26,8 @@ def cell(text):
 
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-ap.add_argument("results", help="JMH results JSON from a run that included -prof gc")
+ap.add_argument("results", nargs="+", help="JMH results JSON of each run, all of which included -prof gc")
+ap.add_argument("--summary", help="the page with the full table; default: the first results file with the ending .md")
 ap.add_argument("-o", "--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                     "parallel_processing_gc_comparison.svg"))
 ap.add_argument("--host", required=True, help='e.g. "Apple M3 Max"')
@@ -33,10 +37,23 @@ ap.add_argument("--exclude", type=cell, action="append", default=[], metavar="AR
                 help='a cell whose figure is not valid, shown as n/a, e.g. "reactor:0"; repeatable')
 args = ap.parse_args()
 EXCLUDED = set(args.exclude)
-SRC, OUT = args.results, args.out
+OUT = args.out
+SUMMARY = args.summary or os.path.splitext(args.results[0])[0] + ".md"
 # The summary markdown sits next to the results JSON; the note names it relative to the repository root.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-data = json.load(open(SRC))
+data = []
+file_of = {}  # workMicros -> the results file with its cells
+for path in args.results:
+    for e in json.load(open(path)):
+        if "ParallelProcessingBenchmark." not in e["benchmark"] or e["mode"] != "thrpt":
+            continue
+        w = int(e["params"]["workMicros"])
+        if file_of.setdefault(w, path) != path:
+            ap.error(f"workMicros={w} is in both {file_of[w]} and {path}")
+        data.append(e)
+settings = {(e["jdkVersion"], e["forks"], e["warmupIterations"], e["measurementIterations"]) for e in data}
+if len(settings) != 1:
+    ap.error(f"the results need one JDK and one set of JMH settings, found (jdk, forks, warmup, iterations): {settings}")
 
 ARMS = {  # arm -> (label, css class, color)
     "raw": ("Raw KafkaConsumer + VT", "raw", "#14b8a6"),
@@ -71,8 +88,6 @@ def million_records(e, metrics):
 
 res = {}
 for e in data:
-    if "ParallelProcessingBenchmark." not in e["benchmark"] or e["mode"] != "thrpt":
-        continue
     arm = e["benchmark"].rsplit(".", 1)[1]
     w = int(e["params"]["workMicros"])
     pm = e["primaryMetric"]
@@ -198,9 +213,9 @@ S("""<defs><style>
 </style></defs>""")
 S(f'<rect width="{W}" height="{H}" class="bg"/>')
 text(30, 40, "ParallelProcessingBenchmark: competitive throughput and GC", "title")
-first = next(e for e in data if "ParallelProcessingBenchmark." in e["benchmark"])
+first = data[0]
 text(30, 64, f"JMH throughput + gc profiler · 25,000 records · 8 partitions · 1,000 keys · forks={first['forks']} · "
-             f"iter={first['measurementIterations']} · Testcontainers Kafka {args.kafka} · {args.host} · "
+             f"warmup={first['warmupIterations']} · iter={first['measurementIterations']} · Testcontainers Kafka {args.kafka} · {args.host} · "
              f"JDK {first['jdkVersion']} · capture {args.capture}", "subtitle")
 
 legend(100, UNORDERED)
@@ -237,7 +252,7 @@ notes = [
     f"• KPipe KEY_ORDERED ÷ Confluent PC KEY: {per_work('kpipeKeyOrdered', 'confluentKey')}.",
     "• Collections include those during the setup and teardown of each run, which take most of the time of some arms.",
     "  Per-partition arms and the single-threaded baseline are omitted: different guarantee. "
-    f"Full table: {os.path.relpath(os.path.splitext(os.path.abspath(SRC))[0] + '.md', REPO_ROOT)}",
+    f"Full table: {os.path.relpath(os.path.abspath(SUMMARY), REPO_ROOT)}",
 ]
 if EXCLUDED:
     cells = ", ".join(f"{ARMS[a][0]} at {w}" for a, w in sorted(EXCLUDED))
