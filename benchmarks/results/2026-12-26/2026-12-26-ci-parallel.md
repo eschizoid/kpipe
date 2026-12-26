@@ -76,11 +76,11 @@ pairs.
 
 ## The arms are not equally warm
 
-An invocation is one run of 25,000 records with a new consumer. The benchmark waits for some arms to close their
-consumer after each invocation, and not for others. Closing takes about half a second for KPipe and the raw loop, and
-JMH does not measure it, but it uses up the iteration. An iteration of 10 seconds therefore holds about 18 invocations
-of KPipe and the raw loop, and 132 to 257 of Atleon. After three warmup iterations, KPipe has run about 54 times and
-Atleon about 400 to 770 times.
+An invocation is one run of 25,000 records with a new consumer. For KPipe and the raw loop, about half a second of each
+invocation is not measured, but it uses up the iteration. Closing the consumer is the step that the benchmark waits for
+in these arms and not in Atleon and Reactor. An iteration of 10 seconds therefore holds about 18 invocations of KPipe
+and the raw loop, and 132 to 257 of Atleon. After three warmup iterations, KPipe has run about 54 times and Atleon about
+400 to 770 times.
 
 | Runtime                                 | Invocations per iteration at 0 / 100 / 1000 µs | Measured share of the iteration |
 | --------------------------------------- | ---------------------------------------------: | ------------------------------: |
@@ -92,7 +92,8 @@ Atleon about 400 to 770 times.
 | Atleon key-ordered                      |                                257 / 180 / 132 |                       94 to 96% |
 | Reactor Kafka                           |                                 241 / 130 / 34 |                       94 to 99% |
 
-These counts come from the bytes allocated per second and per record.
+These counts come from the bytes allocated per second and per record. The consumers of Atleon and Reactor close in the
+background while the next invocations are measured, which works against those two arms. We did not measure how much.
 
 All of the faster arms were still speeding up during the measurement. The table shows thousands of records per second in
 the first and the last measured iteration, as the mean of the five forks.
@@ -105,8 +106,8 @@ the first and the last measured iteration, as the mean of the five forks.
 | KPipe `KEY_ORDERED`                   |    553 → 679 |      415 → 500 |       293 → 338 |
 | Atleon key-ordered                    |    632 → 704 |      437 → 499 |       325 → 356 |
 
-So the comparison with Atleon in this capture is between a KPipe that has just started and an Atleon that has run about
-ten times as often. The capture cannot say how the two compare once both are warm.
+So this capture compares a KPipe that has processed about a tenth as many records as Atleon. The capture cannot say how
+the two compare once both are warm.
 
 ## With and without the forced collection
 

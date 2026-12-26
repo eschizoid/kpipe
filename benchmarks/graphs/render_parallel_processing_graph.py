@@ -61,6 +61,7 @@ def million_records(e, metrics):
 
     Setup and teardown run inside an iteration without being measured, and their share differs between arms, so the
     score times the iteration time overstates it. Bytes allocated per second and per record give it directly.
+    JMH lets the last run of an iteration finish, so the result is a few percent low for arms with long runs.
     """
     value, unit = e["measurementTime"].split()
     assert unit == "s", f"expected a measurement time in seconds, got {e['measurementTime']!r}"
