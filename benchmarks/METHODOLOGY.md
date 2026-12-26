@@ -135,9 +135,9 @@ including 2026-12-24 had it on, so compare a later capture with those with care.
 
 The `jmh` Gradle task sets the log level to `WARN` for every arm. Each invocation creates a Kafka client, and at `INFO`
 that client logs its whole configuration. What remains is one warning per KPipe invocation that reaches the in-flight
-limit, and a few lines from Confluent when it closes. Captures up to and including run
-[51900493638](https://github.com/eschizoid/kpipe/actions/runs/51900493638) logged at `INFO`, and the number of lines
-written during the measurement differs per arm, so do not compare later captures with those.
+limit, and an error with a stack trace on some closes of the Confluent arms, which is not measured. Captures up to and
+including run [51900493638](https://github.com/eschizoid/kpipe/actions/runs/51900493638) logged at `INFO`, and the
+number of lines written during the measurement differs per arm, so do not compare later captures with those.
 
 Per-benchmark overrides:
 
@@ -169,13 +169,13 @@ local capture as a supplement labeled with its machine; the numbers KPipe report
   -Pjmh.resultFormat=JSON
 ```
 
-Use 15 warmup iterations for `ParallelProcessingBenchmark`. After three, every fast arm is still speeding up while it is
-measured. In a [run with 15](https://github.com/eschizoid/kpipe/actions/runs/51900493638), the KPipe and Atleon arms
-gained most of their speed in the first ten. The KPipe arms still gained 5 to 13% from the first to the last measured
-iteration in five of six cells, and Atleon parallel gained at most 2%. The arms do not process the same number of
-records in an iteration, because closing the consumer takes part of the iteration in the KPipe arms and in the raw loop,
-but not in the Atleon arms. An arm that is measured too early therefore loses more if it processes fewer records per
-iteration.
+Use 15 warmup iterations for `ParallelProcessingBenchmark`. The latency benchmark gets the same number when both run in
+one command. After three, every fast arm is still speeding up while it is measured. In a
+[run with 15](https://github.com/eschizoid/kpipe/actions/runs/51900493638), the KPipe and Atleon arms gained most of
+their speed in the first ten. The KPipe arms still gained 5 to 13% from the first to the last measured iteration in five
+of six cells, and Atleon parallel gained at most 2%. The arms do not process the same number of records in an iteration,
+because closing the consumer takes part of the iteration in the KPipe arms and in the raw loop, but not in the Atleon
+arms. An arm that is measured too early therefore loses more if it processes fewer records per iteration.
 
 Use five forks wherever the run fits. The 2026-06-20 CI capture at fork=2 produced 25%+ error bars and two cells where
 JMH could not compute a stable cross-fork stddev at all (`NaN` score-error). The CI job's limit is 360 minutes, the most

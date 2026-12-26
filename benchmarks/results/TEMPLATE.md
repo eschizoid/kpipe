@@ -29,12 +29,10 @@ Copy this file when publishing a fresh benchmark run. Fill in every section. If 
 ## Scope
 
 ```bash
-./gradlew :benchmarks:jmh \
-  -Pjmh.includes='ParallelProcessingBenchmark' \
-  -Pjmh.warmupIterations=15 \
-  -Pjmh.fork=5 \
-  -Pjmh.profilers='gc' \
-  -Pjmh.resultFormat=JSON
+# One run per workMicros value: 0, 100 and 1000.
+gh workflow run benchmarks.yaml \
+  -f includes='ParallelProcessingBenchmark\.(kpipe$|kpipeKeyOrdered$|confluent$|confluentKey$|reactor$|atleonParallel$|atleonKey$|raw$|share$)' \
+  -f warmup=15 -f iterations=5 -f fork=5 -f profilers=gc -f workMicros=0
 ```
 
 ## Throughput — ParallelProcessingBenchmark
