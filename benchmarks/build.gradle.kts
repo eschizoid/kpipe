@@ -74,6 +74,8 @@ jmh {
   // that exits mid-iteration, such as a poll loop started and stopped on every invocation, so arms
   // that poll on short-lived platform threads under-report gc.alloc.rate.norm.
   jmhVersion = "1.37"
+  // Probe: one drain per iteration, so every arm warms up on the same number of drains.
+  benchmarkMode = listOf("ss")
 
   warmupIterations = intProp("jmh.warmupIterations", 3)
   iterations = intProp("jmh.iterations", 5)
@@ -115,7 +117,7 @@ jmh {
   // overrides those annotations — which silently forced ParallelProcessingLatencyBenchmark to run
   // in throughput mode and emit no percentiles. Let the annotations be the source of truth.
   failOnError = true
-  forceGC = true
+  forceGC = false
   resultFormat = jmhResultFormat
   resultsFile = jmhResultFile
 

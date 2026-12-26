@@ -311,7 +311,7 @@ public class KPipeConsumer implements AutoCloseable {
       // On the `consumer` protocol each lag reading waits for the client's network thread, and the
       // assignment can change between two calls, so pausing a partition can throw.
       this.balancer =
-        processingMode == ProcessingMode.KEY_ORDERED && !consumerGroupProtocol
+        Boolean.getBoolean("kpipe.probe.balanced") && processingMode == ProcessingMode.KEY_ORDERED && !consumerGroupProtocol
           ? new PartitionBalancer(
               (int) numberOr(500, ConsumerConfig.MAX_POLL_RECORDS_CONFIG, builder.kafkaProps),
               this::wakeIfBackpressureDrained
