@@ -82,7 +82,7 @@ Records per second, higher is better, with the JMH 99.9% error.
 | KPipe `PARALLEL` ÷ Raw `KafkaConsumer` + virtual threads   |    0.78 |         0.79 |         0.79 |  0.63 |         0.43 |   0.38 |
 
 KPipe `PARALLEL` against Atleon parallel: KPipe is 28% faster with no work. The two are level at 100 µs, 1 ms and 50 ms.
-KPipe is 4% faster at 10 ms and 2% faster at 100 ms, with the error bands only just apart. With long waits both
+KPipe is 4% faster at 10 ms and 1.5% faster at 100 ms, with the error bands only just apart. With long waits both
 libraries reach their limit of 10,000 records in flight, and the limit decides the speed.
 
 KPipe `KEY_ORDERED` against Atleon key-ordered: Atleon is 12% faster with no work. The two are level at 100 µs. KPipe is
@@ -109,17 +109,17 @@ after 15 warmup iterations KPipe has usually run far fewer times than Atleon.
 
 | Runtime                                 | no work | 100 µs | 1 ms | 10 ms | 50 ms | 100 ms |
 | --------------------------------------- | ------: | -----: | ---: | ----: | ----: | -----: |
-| Raw `KafkaConsumer` + virtual threads   |      19 |     19 |   19 |    19 |    19 |     19 |
+| Raw `KafkaConsumer` + virtual threads   |      19 |     19 |   19 |    20 |    19 |     20 |
 | KPipe `PARALLEL`                        |      19 |     19 |   19 |    19 |    16 |     14 |
-| KPipe `KEY_ORDERED`                     |      19 |     19 |   19 |    14 |     5 |      3 |
-| Atleon parallel                         |     273 |    276 |  264 |   193 |    57 |     31 |
-| Atleon key-ordered                      |     344 |    265 |  150 |    22 |     5 |      3 |
-| Confluent Parallel Consumer `UNORDERED` |      18 |     18 |   18 |     4 |     1 |      1 |
+| KPipe `KEY_ORDERED`                     |      19 |     19 |   19 |    15 |     6 |      3 |
+| Atleon parallel                         |     273 |    277 |  265 |   193 |    57 |     31 |
+| Atleon key-ordered                      |     344 |    265 |  150 |    23 |     5 |      3 |
+| Confluent Parallel Consumer `UNORDERED` |      19 |     18 |   18 |     4 |     1 |      1 |
 | Reactor Kafka                           |     296 |    145 |   35 |     4 |     1 |      1 |
 
 These counts come from the bytes allocated per second and per record. JMH lets the last invocation of an iteration
-finish, so an arm with long invocations runs for more than 10 seconds. The consumers of Atleon and Reactor close in the
-background while the next invocations are measured, which works against those two arms. We did not measure how much.
+finish, so the counts are rounded up to whole invocations. The consumers of Atleon and Reactor close in the background
+while the next invocations are measured, which works against those two arms. We did not measure how much.
 
 The next table shows thousands of records per second in the first and the last measured iteration, as the mean of the
 five forks. Up to 10 ms, KPipe `PARALLEL` still gains 3 to 8% during the measurement, `KEY_ORDERED` up to 9%, and Atleon
@@ -169,14 +169,15 @@ level from the machine.
 Each KPipe mode allocates less than the Atleon arm with the same ordering at every delay, at 0.75 to 0.91 of it.
 
 Time spent collecting garbage, in milliseconds per million records. It includes collections during the setup and the
-teardown of each invocation, which take most of the time of the KPipe arms.
+teardown of each invocation, which take most of the time of the KPipe arms. The table counts whole invocations and the
+graph counts 10 seconds per iteration, so their figures differ by up to a few percent.
 
 | Runtime             | no work | 100 µs | 1 ms | 10 ms | 50 ms | 100 ms |
 | ------------------- | ------: | -----: | ---: | ----: | ----: | -----: |
 | KPipe `PARALLEL`    |      36 |     55 |   61 |    92 |    82 |    132 |
 | Atleon parallel     |      52 |     61 |   63 |    54 |    57 |     77 |
-| KPipe `KEY_ORDERED` |      35 |     62 |   67 |    45 |   125 |    301 |
-| Atleon key-ordered  |      48 |     49 |   48 |    55 |   291 |    417 |
+| KPipe `KEY_ORDERED` |      35 |     62 |   67 |    42 |   104 |    301 |
+| Atleon key-ordered  |      48 |     49 |   48 |    53 |   291 |    417 |
 
 ## Not in this capture
 
