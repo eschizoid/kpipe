@@ -241,7 +241,9 @@ public class KPipeConsumer implements AutoCloseable {
       this.dispatcher = switch (this.processingMode) {
         case SEQUENTIAL -> new SequentialDispatcher();
         case PARALLEL -> new ParallelDispatcher(this::handleParallelRejection, builder.executorTerminationTimeout);
-        case KEY_ORDERED -> new KeyOrderedDispatcher(settings.keyOrderedMaxKeys());
+        case KEY_ORDERED -> Boolean.getBoolean("kpipe.probe.balanced")
+          ? new KeyOrderedDispatcher(settings.keyOrderedMaxKeys())
+          : new KeyOrderedDispatcherBefore(settings.keyOrderedMaxKeys());
       };
       this.offsetManager =
         builder.offsetManager != null
@@ -316,7 +318,7 @@ public class KPipeConsumer implements AutoCloseable {
           ? !consumerGroupProtocol
           : "classic".equalsIgnoreCase(builder.kafkaProps.getProperty(ConsumerConfig.GROUP_PROTOCOL_CONFIG));
       this.balancer =
-        processingMode == ProcessingMode.KEY_ORDERED && classicProtocol
+        processingMode == ProcessingMode.KEY_ORDERED
           ? new PartitionBalancer(
               (int) numberOr(500, ConsumerConfig.MAX_POLL_RECORDS_CONFIG, builder.kafkaProps),
               settings.backpressureHigh(),

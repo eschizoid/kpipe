@@ -33,7 +33,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 /// full correctness suite, not supplied by users.
 sealed interface Dispatcher
   extends AutoCloseable
-  permits SequentialDispatcher, ParallelDispatcher, KeyOrderedDispatcher
+  permits SequentialDispatcher, ParallelDispatcher, KeyOrderedDispatcherBefore, KeyOrderedDispatcher
 {
   /// Dispatches a record. The dispatcher decides when and on which thread `processTask` runs;
   /// after `processTask` finishes (success or throw), the dispatcher runs `onComplete`.
