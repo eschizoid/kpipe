@@ -521,6 +521,27 @@ public class KafkaTimelineProbe {
   }
 
   @State(Scope.Thread)
+  public static class KpipeKeyOrderedNoPause extends KpipeKeyOrdered {
+
+    @Override
+    String name() {
+      return "kpipeKeyOrderedNoPause";
+    }
+
+    @Override
+    boolean neverPauses() {
+      return true;
+    }
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(TARGET_MESSAGES)
+  public void kpipeKeyOrderedNoPause(final KpipeKeyOrderedNoPause arm) {
+    arm.start();
+    arm.await();
+  }
+
+  @State(Scope.Thread)
   public static class KpipeLow9500 extends KpipeParallel {
 
     @Override
