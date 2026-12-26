@@ -27,7 +27,7 @@ def cell(text):
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument("results", nargs="+", help="JMH results JSON of each run, all of which included -prof gc")
-ap.add_argument("--summary", help="the page with the full table; default: the first results file with the ending .md")
+ap.add_argument("--summary", help="the page with the full table; default with one results file: its name with the ending .md")
 ap.add_argument("-o", "--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                     "parallel_processing_gc_comparison.svg"))
 ap.add_argument("--host", required=True, help='e.g. "Apple M3 Max"')
@@ -38,6 +38,8 @@ ap.add_argument("--exclude", type=cell, action="append", default=[], metavar="AR
 args = ap.parse_args()
 EXCLUDED = set(args.exclude)
 OUT = args.out
+if len(args.results) > 1 and not args.summary:
+    ap.error("--summary is needed with more than one results file")
 SUMMARY = args.summary or os.path.splitext(args.results[0])[0] + ".md"
 # The summary markdown sits next to the results JSON; the note names it relative to the repository root.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -51,9 +53,10 @@ for path in args.results:
         if file_of.setdefault(w, path) != path:
             ap.error(f"workMicros={w} is in both {file_of[w]} and {path}")
         data.append(e)
-settings = {(e["jdkVersion"], e["forks"], e["warmupIterations"], e["measurementIterations"]) for e in data}
+settings = {(e["jdkVersion"], e["forks"], e["warmupIterations"], e["measurementIterations"], e["measurementTime"])
+            for e in data}
 if len(settings) != 1:
-    ap.error(f"the results need one JDK and one set of JMH settings, found (jdk, forks, warmup, iterations): {settings}")
+    ap.error(f"the results need one JDK and one set of JMH settings, found (jdk, forks, warmup, iterations, time): {settings}")
 
 ARMS = {  # arm -> (label, css class, color)
     "raw": ("Raw KafkaConsumer + VT", "raw", "#14b8a6"),
@@ -109,6 +112,8 @@ for e in data:
         "count": sm.get("gc.count", {}).get("score", 0) / million_records(e, sm),
         "time": sm.get("gc.time", {}).get("score", 0) / million_records(e, sm),
     }
+if 0 not in WORK:
+    ap.error("the cost panels need the results at workMicros=0")
 missing = [(a, w) for a in UNORDERED + PER_KEY for w in WORK if (a, w) not in res]
 assert not missing, f"missing results: {missing}"
 unknown = sorted(EXCLUDED - {(a, w) for a in UNORDERED + PER_KEY for w in WORK})
@@ -205,7 +210,7 @@ def hbar_panel(x0, y0, w, h, title, sub, key, arms):
 
 ranges = [(name, works) for name, works in RANGES if works]
 PANELS_END = 82 + sum(50 + (h + 16) * len(ranges) for h in (330, 300))
-H = PANELS_END + 438
+H = PANELS_END + 456
 S(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" '
   'aria-label="KPipe vs Atleon vs Confluent Parallel Consumer vs Reactor Kafka vs Kafka Share Consumer vs raw '
   'KafkaConsumer plus virtual threads: parallel-consumer throughput by ordering guarantee, allocation, and GC">')

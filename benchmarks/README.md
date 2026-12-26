@@ -138,8 +138,7 @@ KPipe and Atleon in parallel and per-key modes, with raw virtual-thread and shar
 The M3 Max capture and the CI captures disagree on how far apart the two are. On the M3 Max, Atleon parallel ran at
 1.86× to 2.05× KPipe at 100 µs and 1 ms. On the 4-vCPU CI runner the two are level at both delays in the
 [2026-12-26 capture](results/2026-12-26/2026-12-26-ci-parallel.md). Atleon ran at 1.18× KPipe in the
-[2026-12-24 capture](results/2026-12-24/2026-12-24-ci-parallel.md), which had three warmup iterations instead of 15, a
-forced garbage collection before each iteration, and an earlier KPipe. The M3 Max capture had the first two as well. The
+[2026-12-24 capture](results/2026-12-24/2026-12-24-ci-parallel.md), which had three warmup iterations instead of 15, a forced garbage collection before each iteration, more logging in every arm, and an earlier KPipe. The M3 Max capture had the first two as well. The
 cause of the M3 Max gap is not known yet. The CI captures are the reference for the numbers we report; see
 [Which capture is the reference](METHODOLOGY.md#which-capture-is-the-reference).
 

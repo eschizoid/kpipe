@@ -219,8 +219,7 @@ testImplementation("io.github.eschizoid:kpipe-test")
 ## Performance
 
 KPipe runs 6.5 to 7.6 times faster than Confluent Parallel Consumer when records carry little or no work. Atleon is the
-closest alternative that keeps at-least-once. In unordered mode, KPipe is 28% faster than Atleon with no work and 4%
-faster at 10 ms of work per record, and the two are level at 100 µs and 1 ms. In order per key, KPipe is 17% faster at 1
+closest alternative that keeps at-least-once. In unordered mode, KPipe is 28% faster than Atleon with no work and the two are level at 100 µs and 1 ms of work per record. At 10 ms it is 4% faster, with the error ranges only just apart. In order per key, KPipe is 17% faster at 1
 ms and 37% faster at 10 ms, the two are level at 100 µs, and Atleon is 12% faster with no work. KPipe allocates less
 memory per record than Atleon at every load. Thousands of records per second, by the time each record waits:
 
@@ -237,8 +236,7 @@ memory per record than Atleon at every load. Thousands of records per second, by
 
 "Level" means that the error ranges overlap. Each column is a run on its own machine, so compare the rows of a column.
 Confluent Parallel Consumer and Reactor Kafka are set to process up to 100 records at a time, and KPipe and Atleon up to
-10,000. That setting decides most of the gap at 1 ms and 10 ms. The raw loop runs faster and does not hold the
-guarantee: it has no backpressure and no offset tracking. The
+10,000. That setting decides most of the gap at 1 ms and 10 ms. The benchmark also runs Atleon many more times than KPipe while it warms up, which the full capture explains. The raw loop runs faster and does not hold the guarantee: it has no backpressure and no offset tracking. The
 [full capture](benchmarks/results/2026-12-26/2026-12-26-ci-parallel.md) has the graph, the settings and the limits of
 these figures.
 
