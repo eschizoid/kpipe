@@ -68,9 +68,18 @@ ARMS = {  # arm -> (label, css class, color)
 }
 UNORDERED = ["raw", "kpipe", "atleonParallel", "confluent", "reactor", "share"]
 PER_KEY = ["kpipeKeyOrdered", "atleonKey", "confluentKey"]
-WORK = [0, 100, 1000]
-WORK_NOTE = {0: "pure framework overhead", 100: "local enrichment", 1000: "blocking I/O round trip"}
+WORK = sorted(file_of)
+WORK_NOTE = {0: "library overhead only", 100: "local enrichment", 1000: "a fast cache or database", 10_000: "a database query",
+             50_000: "an HTTP call", 100_000: "a slow HTTP call"}
+# Panels by the time per record. A panel has one scale, and the per-key figures at 100 ms are a hundredth of those at 0.
+RANGES = [("records that wait for I/O", [w for w in WORK if w >= 10_000]),
+          ("short work", [w for w in WORK if w < 10_000])]
 
+
+def work_label(w):
+    if w == 0:
+        return "no work"
+    return f"{w // 1000} ms" if w >= 1000 else f"{w} µs"
 
 
 def million_records(e, metrics):
@@ -110,10 +119,10 @@ if unknown:
 def fmt(v):
     if v >= 1_000_000:
         return f"{v / 1_000_000:.2f}M"
-    if v >= 10_000:
+    if v >= 100_000:
         return f"{v / 1000:.0f}k"
     if v >= 1000:
-        return f"{v / 1000:.1f}k"
+        return f"{v / 1000:.1f}".removesuffix(".0") + "k"
     return f"{v:.0f}"
 
 
@@ -126,11 +135,11 @@ def text(x, y, s, cls, anchor="start", extra=""):
     S(f'<text x="{x:.1f}" y="{y:.1f}" class="{cls}" text-anchor="{anchor}"{extra}>{escape(s)}</text>')
 
 
-def grouped_panel(y0, h, title, arms):
+def grouped_panel(y0, h, title, arms, works):
     S(f'<rect x="30" y="{y0}" width="{W - 60}" height="{h}" rx="10" class="panel"/>')
     text(50, y0 + 28, title, "h2")
     text(50, y0 + 46, "records / second · higher is better · whiskers are JMH 99.9% error", "small")
-    raw_top = max(res[(a, w)]["score"] + res[(a, w)]["err"] for a in arms for w in WORK if (a, w) not in EXCLUDED)
+    raw_top = max(res[(a, w)]["score"] + res[(a, w)]["err"] for a in arms for w in works if (a, w) not in EXCLUDED)
     step = 10 ** math.floor(math.log10(raw_top / 4))
     step = next(m * step for m in (1, 2, 2.5, 5, 10) if m * step * 4 >= raw_top)
     top = step * 4
@@ -143,9 +152,9 @@ def grouped_panel(y0, h, title, arms):
         S(f'<line x1="{px0}" y1="{y:.1f}" x2="{px1}" y2="{y:.1f}" class="grid"/>')
         text(px0 - 8, y + 4, fmt(v), "small", "end")
     S(f'<line x1="{px0}" y1="{py1}" x2="{px1}" y2="{py1}" class="axis"/>')
-    gw = (px1 - px0) / len(WORK)
+    gw = (px1 - px0) / len(works)
     bw = min(46, (gw - 50) / len(arms))
-    for gi, w in enumerate(WORK):
+    for gi, w in enumerate(works):
         gx = px0 + gi * gw + (gw - bw * len(arms)) / 2
         for ai, a in enumerate(arms):
             r = res[(a, w)]
@@ -162,8 +171,8 @@ def grouped_panel(y0, h, title, arms):
                 S(f'<line x1="{cx:.1f}" y1="{lo:.1f}" x2="{cx:.1f}" y2="{hi:.1f}" class="whisker"/>')
                 S(f'<line x1="{cx - 5:.1f}" y1="{hi:.1f}" x2="{cx + 5:.1f}" y2="{hi:.1f}" class="whisker"/>')
             text(x + bw / 2, min(py1 - bh, hi if r["err"] else py1 - bh) - 6, fmt(r["score"]), "value", "middle")
-        text(px0 + gi * gw + gw / 2, py1 + 20, f"workMicros = {w}", "label", "middle")
-        text(px0 + gi * gw + gw / 2, py1 + 36, WORK_NOTE[w], "small", "middle")
+        text(px0 + gi * gw + gw / 2, py1 + 20, f"{work_label(w)} per record" if w else work_label(w), "label", "middle")
+        text(px0 + gi * gw + gw / 2, py1 + 36, WORK_NOTE.get(w, ""), "small", "middle")
 
 
 def legend(y, arms):
@@ -194,7 +203,9 @@ def hbar_panel(x0, y0, w, h, title, sub, key, arms):
         text(bx + bl + 6, y + rh / 2 + 4, f"{v:,.0f}", "value")
 
 
-H = 1250
+ranges = [(name, works) for name, works in RANGES if works]
+PANELS_END = 82 + sum(50 + (h + 16) * len(ranges) for h in (330, 300))
+H = PANELS_END + 438
 S(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" '
   'aria-label="KPipe vs Atleon vs Confluent Parallel Consumer vs Reactor Kafka vs Kafka Share Consumer vs raw '
   'KafkaConsumer plus virtual threads: parallel-consumer throughput by ordering guarantee, allocation, and GC">')
@@ -218,18 +229,24 @@ text(30, 64, f"JMH throughput + gc profiler · 25,000 records · 8 partitions ·
              f"warmup={first['warmupIterations']} · iter={first['measurementIterations']} · Testcontainers Kafka {args.kafka} · {args.host} · "
              f"JDK {first['jdkVersion']} · capture {args.capture}", "subtitle")
 
-legend(100, UNORDERED)
-grouped_panel(116, 330, "Unordered arms", UNORDERED)
-legend(482, PER_KEY)
-grouped_panel(498, 300, "Per-key ordered arms (compare these with each other, not with the unordered panel)", PER_KEY)
+y = 82
+for title, arms, h in (("Unordered", UNORDERED, 330), ("In order per key", PER_KEY, 300)):
+    legend(y + 18, arms)
+    y += 34
+    for name, works in ranges:
+        grouped_panel(y, h, f"{title}: {name}", arms, works)
+        y += h + 16
+    y += 16
+assert y == PANELS_END, (y, PANELS_END)
 
-text(30, 834, "Cost profile at workMicros = 0", "h2")
+text(30, y + 22, "Cost profile with no work per record", "h2")
 gc_arms = UNORDERED + PER_KEY
 pw = (W - 60 - 2 * 20) / 3
-hbar_panel(30, 848, pw, 230, "gc.alloc.rate.norm (B/op)", "bytes allocated per record · lower is better",
+hbar_panel(30, y + 36, pw, 230, "gc.alloc.rate.norm (B/op)", "bytes allocated per record · lower is better",
            "alloc", gc_arms)
-hbar_panel(30 + pw + 20, 848, pw, 230, "Collections", "GC events per million records · lower is better", "count", gc_arms)
-hbar_panel(30 + 2 * (pw + 20), 848, pw, 230, "Collection time (ms)", "GC time per million records · lower is better", "time", gc_arms)
+hbar_panel(30 + pw + 20, y + 36, pw, 230, "Collections", "GC events per million records · lower is better", "count", gc_arms)
+hbar_panel(30 + 2 * (pw + 20), y + 36, pw, 230, "Collection time (ms)", "GC time per million records · lower is better", "time",
+           gc_arms)
 
 r = lambda a, w: res[(a, w)]["score"]
 
@@ -239,26 +256,23 @@ def per_work(a, b):
     return " / ".join(f"{r(a, w) / r(b, w):.2f}x" for w in WORK)
 
 
-def scores(a):
-    return " / ".join(fmt(r(a, w)) for w in WORK)
-
-
-work_label = " / ".join(str(w) for w in WORK)
 notes = [
-    f"• Unordered, records/s at workMicros {work_label}: KPipe {scores('kpipe')}, Atleon {scores('atleonParallel')}, "
-    f"raw {scores('raw')}.",
-    f"• KPipe ÷ Atleon: {per_work('kpipe', 'atleonParallel')} unordered, {per_work('kpipeKeyOrdered', 'atleonKey')} "
-    f"per key. KPipe ÷ raw: {per_work('kpipe', 'raw')}.",
-    f"• KPipe KEY_ORDERED ÷ Confluent PC KEY: {per_work('kpipeKeyOrdered', 'confluentKey')}.",
+    f"• Ratios at {' / '.join(work_label(w) for w in WORK)}:",
+    f"  KPipe PARALLEL ÷ Atleon parallel {per_work('kpipe', 'atleonParallel')}",
+    f"  KPipe KEY_ORDERED ÷ Atleon key-ordered {per_work('kpipeKeyOrdered', 'atleonKey')}",
+    f"  KPipe PARALLEL ÷ raw {per_work('kpipe', 'raw')}",
+    "• Confluent PC and Reactor Kafka are set to process up to 100 records at once, KPipe and Atleon up to 10,000. With "
+    "longer work, that setting decides most of the gap.",
+    "• Each time per record is a run on its own machine when the captures are separate, so compare bars within a group.",
     "• Collections include those during the setup and teardown of each run, which take most of the time of some arms.",
-    "  Per-partition arms and the single-threaded baseline are omitted: different guarantee. "
+    "• Per-partition arms and the single-threaded baseline are omitted: different guarantee. "
     f"Full table: {os.path.relpath(os.path.abspath(SUMMARY), REPO_ROOT)}",
 ]
 if EXCLUDED:
-    cells = ", ".join(f"{ARMS[a][0]} at {w}" for a, w in sorted(EXCLUDED))
+    cells = ", ".join(f"{ARMS[a][0]} at {work_label(w)}" for a, w in sorted(EXCLUDED))
     notes.append(f"• Left out because the benchmark's own settings limited them: {cells}. The full table says why.")
 for i, n in enumerate(notes):
-    text(30, 1110 + i * 20, n, "note")
+    text(30, y + 298 + i * 18, n, "note")
 S("</svg>")
 open(OUT, "w").write("\n".join(out) + "\n")
 print(f"wrote {OUT}: {sum(len(l) for l in out):,} bytes")
