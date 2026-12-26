@@ -218,25 +218,26 @@ testImplementation("io.github.eschizoid:kpipe-test")
 
 ## Performance
 
-KPipe runs 4 to 7 times faster than Confluent Parallel Consumer. Atleon, the fastest alternative that keeps
-at-least-once, is level with KPipe `PARALLEL` when records carry no work and 18% faster at 100 µs and 1 ms. Its
-key-ordered mode is 17 to 18% faster than KPipe `KEY_ORDERED` with no work and at 1 ms, and level at 100 µs. KPipe
-allocates less memory per record than Atleon at every load. Thousands of records per second, all runtimes on the same
-machine:
+KPipe runs 4 to 7 times faster than Confluent Parallel Consumer. Against Atleon, the closest alternative, `PARALLEL` is
+11% faster when records carry no work and level at 100 µs and 1 ms. `KEY_ORDERED` is level with Atleon's key-ordered
+mode with no work and at 100 µs, and Atleon is 8% faster at 1 ms. KPipe allocates less memory per record than Atleon at
+every load. Thousands of records per second, all runtimes on the same machine:
 
 | Runtime                                 | 0 µs work per record |   100 µs |     1 ms |
 | --------------------------------------- | -------------------: | -------: | -------: |
-| **KPipe `PARALLEL`**                    |             743 ± 59 | 502 ± 35 | 483 ± 30 |
-| Atleon parallel                         |             726 ± 22 | 593 ± 22 | 571 ± 21 |
-| **KPipe `KEY_ORDERED`**                 |             719 ± 47 | 514 ± 41 | 304 ± 12 |
-| Atleon key-ordered                      |             848 ± 31 | 573 ± 21 |  354 ± 7 |
-| Confluent Parallel Consumer             |              123 ± 3 |  113 ± 3 |   71 ± 1 |
-| Confluent Parallel Consumer key-ordered |              109 ± 3 |  102 ± 2 |   65 ± 1 |
-| Raw `KafkaConsumer` + virtual threads   |            992 ± 120 | 688 ± 47 | 661 ± 46 |
+| **KPipe `PARALLEL`**                    |             631 ± 44 | 455 ± 28 | 459 ± 43 |
+| Atleon parallel                         |             569 ± 16 | 468 ± 18 | 467 ± 17 |
+| **KPipe `KEY_ORDERED`**                 |             624 ± 48 | 461 ± 28 | 318 ± 13 |
+| Atleon key-ordered                      |             686 ± 25 | 474 ± 20 |  343 ± 9 |
+| Reactor Kafka                           |             638 ± 18 |  336 ± 9 |   85 ± 1 |
+| Confluent Parallel Consumer             |              116 ± 2 |  109 ± 2 |   69 ± 1 |
+| Confluent Parallel Consumer key-ordered |               99 ± 2 |   95 ± 1 |   61 ± 1 |
+| Raw `KafkaConsumer` + virtual threads   |             864 ± 74 | 593 ± 30 | 576 ± 35 |
 
-The raw loop runs faster and does not hold the guarantee: it has no backpressure and no offset tracking. KPipe
-`PARALLEL` runs at 0.73 to 0.75 of it. Reactor Kafka is in the
-[full capture](benchmarks/results/2026-12-24/2026-12-24-ci-parallel.md), where two of its three figures are not valid.
+"Level" means that the error ranges overlap. The raw loop runs faster and does not hold the guarantee: it has no
+backpressure and no offset tracking. KPipe `PARALLEL` runs at 0.73 to 0.80 of it. The
+[full capture](benchmarks/results/2026-12-26/2026-12-26-ci-parallel.md) has the settings, the limits of these figures
+and a run at 10 ms.
 
 At 500 records per second, `PARALLEL` adds 0.02 to 0.03 ms to the median time a record takes in the raw loop
 ([latency capture](benchmarks/results/2026-12-24/2026-12-24-ci-latency.md)).

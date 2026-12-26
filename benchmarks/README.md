@@ -136,11 +136,11 @@ KPipe and Atleon in parallel and per-key modes, with raw virtual-thread and shar
 µs to 100 ms. It includes KPipe's backpressure-release fix and Atleon's explicit `COMPACT_EAGER` mode.
 
 The M3 Max capture and the CI captures disagree on how far apart the two are. On the M3 Max, Atleon parallel ran at
-1.86× to 2.05× KPipe at 100 µs and 1 ms. On the 4-vCPU CI runner it ran at 1.18× KPipe at both delays in the
-[2026-12-24 capture](results/2026-12-24/2026-12-24-ci-parallel.md), and level with it in the
-[2026-10-22 capture](results/2026-10-22/2026-10-22-ci-parallel.md), which had an older Atleon. The cause of the M3 Max
-gap is not known yet. The CI captures are the reference for the numbers we report; see
-[Which capture is the reference](METHODOLOGY.md#which-capture-is-the-reference).
+1.86× to 2.05× KPipe at 100 µs and 1 ms. On the 4-vCPU CI runner the two are level at both delays in the
+[2026-12-26 capture](results/2026-12-26/2026-12-26-ci-parallel.md). Atleon ran at 1.18× KPipe in the
+[2026-12-24 capture](results/2026-12-24/2026-12-24-ci-parallel.md), where JMH still forced a garbage collection before
+each iteration. The cause of the M3 Max gap is not known yet. The CI captures are the reference for the numbers we
+report; see [Which capture is the reference](METHODOLOGY.md#which-capture-is-the-reference).
 
 Captured runs live in [`results/`](results), grouped into one folder per day (`results/YYYY-MM-DD/`), with one dated
 markdown snapshot (plus raw JSON) per capture — read the most recent one. For any capture taken on a shared CI runner,
@@ -148,7 +148,7 @@ trust the ordering and treat the absolute numbers as indicative only. Every snap
 and `workMicros` cells per the [publishing checklist](METHODOLOGY.md#what-to-write-down-with-every-published-number).
 
 The latest KPipe-vs-alternatives visual is regenerated from a `gc`-profiled `ParallelProcessingBenchmark` run, the
-[2026-12-24 CI capture](results/2026-12-24/2026-12-24-ci-parallel.md), which runs five forks with every framework arm
+[2026-12-26 CI capture](results/2026-12-26/2026-12-26-ci-parallel.md), which runs five forks with every framework arm
 tracking its offsets, and measures allocation with JMH 1.37:
 
 ![ParallelProcessingBenchmark: KPipe vs Atleon, Confluent Parallel Consumer, Reactor Kafka, the Share Consumer and raw virtual threads](graphs/parallel_processing_gc_comparison.svg)
@@ -161,8 +161,7 @@ python3 benchmarks/graphs/render_parallel_processing_graph.py benchmarks/results
 ```
 
 `--exclude ARM:WORK_MICROS`, e.g. `--exclude reactor:0`, shows a cell as n/a when its figure is not valid. Repeat it for
-each such cell. The graph above uses
-`--host "GitHub-hosted runner, 4 vCPU" --capture "2026-12-24" --exclude reactor:0 --exclude reactor:100`.
+each such cell. The graph above uses `--host "GitHub-hosted runner, 4 vCPU" --capture "2026-12-26"`.
 
 The latency graph comes from the 20 JSON files of a Latency workflow run:
 
