@@ -115,7 +115,9 @@ jmh {
   // overrides those annotations — which silently forced ParallelProcessingLatencyBenchmark to run
   // in throughput mode and emit no percentiles. Let the annotations be the source of truth.
   failOnError = true
-  forceGC = true
+  // When true, JMH runs a full GC before each iteration. A running Kafka consumer does not get one,
+  // so an arm collects only when its own garbage calls for it.
+  forceGC = false
   resultFormat = jmhResultFormat
   resultsFile = jmhResultFile
 
