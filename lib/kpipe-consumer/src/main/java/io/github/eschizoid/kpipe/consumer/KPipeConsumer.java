@@ -687,7 +687,7 @@ public class KPipeConsumer implements AutoCloseable {
             // anyway have already advanced the position, so dropping them would lose
             // data; `processRecords` dispatches them, or moves the position back.
             final var records =
-              awaitingProbe || healthController.heldByBackpressure() ? pollAfterWait() : pollRecords(pollTimeout);
+              awaitingProbe || healthController.heldByBackpressure() ? pollAfterWait() : pollBalanced();
             sampleLag();
             if (records != null && !records.isEmpty()) processRecords(records);
           }
@@ -1249,7 +1249,11 @@ public class KPipeConsumer implements AutoCloseable {
         return;
       }
       if (offsetManager != null) trackOffset(record);
-      dispatcher.dispatch(record, () -> processRecord(record), this::wakeIfBackpressureDrained);
+      dispatcher.dispatch(
+        record,
+        () -> processRecord(record),
+        balancer != null ? balancer.started(record) : this::wakeIfBackpressureDrained
+      );
     }
   }
 
@@ -1441,6 +1445,24 @@ public class KPipeConsumer implements AutoCloseable {
         LOGGER.log(Level.DEBUG, "Could not read the position of paused partition " + partition, e);
       }
     });
+  }
+
+  /// Probe: spreads the records in flight over the partitions, in `KEY_ORDERED` mode only.
+  private final PartitionBalancer balancer = Boolean.getBoolean("kpipe.probe.balanced")
+    ? new PartitionBalancer(500, this::wakeIfBackpressureDrained)
+    : null;
+
+  /// Polls without the partitions that are ahead of the others. When the others have nothing
+  /// ready, polls again with all of them, so a partition with records never waits for one without.
+  private ConsumerRecords<byte[], byte[]> pollBalanced() {
+    if (balancer == null) return pollRecords(pollTimeout);
+    final var ahead = balancer.ahead(kafkaConsumer);
+    if (ahead.isEmpty()) return pollRecords(pollTimeout);
+    kafkaConsumer.pause(ahead);
+    final var records = pollRecords(Duration.ZERO);
+    ahead.retainAll(kafkaConsumer.assignment());
+    kafkaConsumer.resume(ahead);
+    return records == null || !records.isEmpty() ? records : pollRecords(pollTimeout);
   }
 
   private ConsumerRecords<byte[], byte[]> pollRecords(final Duration timeout) {

@@ -4,6 +4,7 @@ import static io.github.eschizoid.kpipe.benchmarks.ParallelProcessingBenchmarkIn
 import static io.github.eschizoid.kpipe.benchmarks.ParallelProcessingBenchmarkInfrastructure.TOPIC;
 import static io.github.eschizoid.kpipe.benchmarks.ParallelProcessingBenchmarkInfrastructure.simulateWork;
 
+import com.sun.management.OperatingSystemMXBean;
 import io.atleon.core.AcknowledgementQueueMode;
 import io.atleon.core.AloFlux;
 import io.atleon.kafka.KafkaReceiver;
@@ -15,7 +16,6 @@ import io.github.eschizoid.kpipe.consumer.KPipeConsumer;
 import io.github.eschizoid.kpipe.consumer.ProcessingMode;
 import io.github.eschizoid.kpipe.pipeline.MessageFormat;
 import io.github.eschizoid.kpipe.pipeline.Pipeline;
-import com.sun.management.OperatingSystemMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
@@ -243,7 +243,11 @@ public class KafkaTimelineProbe {
       final var line = new StringBuilder("TIMELINE arm=%s work=%d n=%d".formatted(arm, workMicros, snapshot.size()));
       for (var column = 0; column < COLUMNS.length; column++) {
         final var index = column;
-        final var values = snapshot.stream().mapToDouble(row -> row[index]).sorted().toArray();
+        final var values = snapshot
+          .stream()
+          .mapToDouble(row -> row[index])
+          .sorted()
+          .toArray();
         line.append(" %s=%.2f".formatted(COLUMNS[column], values[values.length / 2]));
         if (column == 0 || column == COLUMNS.length - 3) {
           line.append(" %sP90=%.2f".formatted(COLUMNS[column], values[(int) (values.length * 0.9)]));
@@ -316,7 +320,12 @@ public class KafkaTimelineProbe {
       System.setProperty("kpipe.probe.platformConsumer", Boolean.toString(platformThread()));
       System.setProperty("kpipe.probe.bare", Boolean.toString(bare()));
       System.setProperty("kpipe.probe.mode", probeMode());
+      System.setProperty("kpipe.probe.balanced", Boolean.toString(balanced()));
       consumer = builder.build();
+    }
+
+    boolean balanced() {
+      return false;
     }
 
     boolean neverPauses() {
@@ -542,6 +551,27 @@ public class KafkaTimelineProbe {
   }
 
   @State(Scope.Thread)
+  public static class KpipeKeyOrderedBalanced extends KpipeKeyOrdered {
+
+    @Override
+    String name() {
+      return "kpipeKeyOrderedBalanced";
+    }
+
+    @Override
+    boolean balanced() {
+      return true;
+    }
+  }
+
+  @Benchmark
+  @OperationsPerInvocation(TARGET_MESSAGES)
+  public void kpipeKeyOrderedBalanced(final KpipeKeyOrderedBalanced arm) {
+    arm.start();
+    arm.await();
+  }
+
+  @State(Scope.Thread)
   public static class KpipeLow9500 extends KpipeParallel {
 
     @Override
@@ -717,18 +747,17 @@ public class KafkaTimelineProbe {
       timeline.startNanos = System.nanoTime();
       final var count = processed;
       final var micros = workMicros;
-      pollLoop = pollThread()
-        .start(() -> {
-          while (running.get()) {
-            final var records = consumer.poll(Duration.ofMillis(100));
-            for (final var record : records) {
-              executor.submit(() -> {
-                simulateWork(micros);
-                count.incrementAndGet();
-              });
-            }
+      pollLoop = pollThread().start(() -> {
+        while (running.get()) {
+          final var records = consumer.poll(Duration.ofMillis(100));
+          for (final var record : records) {
+            executor.submit(() -> {
+              simulateWork(micros);
+              count.incrementAndGet();
+            });
           }
-        });
+        }
+      });
     }
 
     @TearDown(Level.Invocation)
@@ -765,5 +794,4 @@ public class KafkaTimelineProbe {
     arm.start();
     arm.await();
   }
-
 }
