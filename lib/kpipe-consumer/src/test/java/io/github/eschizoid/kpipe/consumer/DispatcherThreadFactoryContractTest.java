@@ -7,7 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
@@ -109,6 +112,42 @@ class DispatcherThreadFactoryContractTest {
 
     final var dispatcher = new KeyOrderedDispatcher(2, goodThenBad);
     assertThrows(IllegalStateException.class, () -> dispatcher.dispatch(record(1L), () -> {}, () -> {}));
+  }
+
+  /// A worker whose `start` throws never drains its queue. The key must get a new worker for its
+  /// next record, and the record that failed must not run or stay counted as in flight.
+  @Test
+  void aKeyWhoseWorkerFailsToStartGetsANewWorkerForTheNextRecord() throws InterruptedException {
+    final var calls = new AtomicInteger();
+    // The first call is the probe in the constructor.
+    final ThreadFactory firstWorkerFailsToStart = r ->
+      calls.incrementAndGet() == 2 ? new UnstartableThread(r) : Thread.ofPlatform().daemon().unstarted(r);
+    final var dispatcher = new KeyOrderedDispatcher(2, firstWorkerFailsToStart);
+    final var failedRuns = new AtomicInteger();
+    final var nextRan = new CountDownLatch(1);
+
+    assertThrows(RejectedExecutionException.class, () ->
+      dispatcher.dispatch(record(1L), failedRuns::incrementAndGet, () -> {})
+    );
+    assertEquals(0L, dispatcher.drainableCount(), "the failed record is still counted as in flight");
+
+    dispatcher.dispatch(record(2L), nextRan::countDown, () -> {});
+    assertTrue(nextRan.await(5, TimeUnit.SECONDS), "the key has no worker for its next record");
+    assertEquals(0, failedRuns.get(), "the record whose dispatch failed ran anyway");
+    dispatcher.close();
+  }
+
+  private static final class UnstartableThread extends Thread {
+
+    UnstartableThread(final Runnable task) {
+      super(task);
+      setDaemon(true);
+    }
+
+    @Override
+    public void start() {
+      throw new RejectedExecutionException("no thread available");
+    }
   }
 
   private static ConsumerRecord<byte[], byte[]> record(final long offset) {

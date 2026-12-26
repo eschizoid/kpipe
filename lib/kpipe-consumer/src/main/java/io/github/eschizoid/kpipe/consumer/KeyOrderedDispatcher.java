@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -42,9 +41,9 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 /// throughput ceiling at high key cardinality) is replaced by a `ConcurrentHashMap` plus one
 /// monitor per key queue. The hot path — enqueue by the consumer thread, dequeue by that
 /// key's worker — contends only on that key's monitor; workers for different keys never
-/// contend on monitors (they still share the `pending` counter and the `activeWorkers`
-/// set). Map membership changes (insert on first dispatch for a key,
-/// remove on eviction) go through the `ConcurrentHashMap`, and eviction's
+/// contend on monitors (they still share the `pending` counter). Map membership changes
+/// (insert on first dispatch for a key, remove on eviction) go through the
+/// `ConcurrentHashMap`, and eviction's
 /// empty-and-idle check runs inside `computeIfPresent` while holding the queue's monitor, so
 /// removal is atomic with respect to both enqueuers and the draining worker. Lock ordering is
 /// map-bin → queue monitor (eviction); dispatch and drain acquire the queue monitor only
@@ -54,8 +53,8 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 /// removes that queue from the map. Eviction marks the queue `dead` (under its monitor)
 /// atomically with the removal; the dispatcher re-checks `dead` under the same monitor before
 /// enqueuing and retries with a fresh map lookup if it lost the race. A worker cannot race
-/// eviction at all: eviction requires `workerActive == false`, which is cleared only under
-/// the queue's monitor (worker exit after observing an empty queue, or the start-failure
+/// eviction at all: eviction requires a queue without a `worker`, and that field is cleared
+/// only under the queue's monitor (worker exit after observing an empty queue, or the start-failure
 /// rollback) — never while a worker is mid-drain.
 ///
 /// **Shutdown.** [KPipeConsumer#close] calls `awaitDispatchIdle(waitForMessagesTimeout)`
@@ -112,21 +111,13 @@ final class KeyOrderedDispatcher implements Dispatcher {
   /// semantics).
   private volatile boolean closed = false;
 
-  /// Live set of currently-running per-key worker VTs. The dispatching thread registers a
-  /// worker BEFORE `start()` (so close()'s interrupt loop can't miss a started-but-not-yet-
-  /// running worker); the runnable removes itself in its `finally`, with a fallback removal
-  /// if `start()` throws. [#close()] iterates this set to interrupt stuck workers after the
-  /// drain timeout — same shutdown semantics as `ParallelDispatcher`'s
-  /// `executor.shutdownNow()`.
-  private final Set<Thread> activeWorkers = ConcurrentHashMap.newKeySet();
-
   /// Creates the per-key worker threads. Virtual in production; a test may supply platform
   /// threads so controlled-concurrency tooling can explore this class at a usable speed.
   private final ThreadFactory workerFactory;
 
   /// @param maxKeys cap on distinct keys (must be positive)
   KeyOrderedDispatcher(final int maxKeys) {
-    this(maxKeys, Thread.ofVirtual().factory());
+    this(maxKeys, Thread.ofVirtual().name("kpipe-key-worker").factory());
   }
 
   /// Test seam: supplies the worker thread factory rather than pinning virtual threads.
@@ -159,7 +150,7 @@ final class KeyOrderedDispatcher implements Dispatcher {
     // is never marked). The `closed` flag is checked ONLY inside the
     // saturation stall-loop in reserveCapacity, so a normally-arriving dispatch always
     // enqueues its task and lets the worker drain it.
-    final var key = normalizeKey(record.key());
+    final var key = lookupKey(record.key());
     pending.incrementAndGet();
 
     // Hold the record and its two callbacks together as a single small record rather than wrapping
@@ -188,7 +179,7 @@ final class KeyOrderedDispatcher implements Dispatcher {
           return;
         }
         final var fresh = new KeyQueue();
-        final var raced = queues.putIfAbsent(key, fresh);
+        final var raced = queues.putIfAbsent(ownedKey(record.key()), fresh);
         queue = raced != null ? raced : fresh;
       }
       synchronized (queue) {
@@ -214,16 +205,15 @@ final class KeyOrderedDispatcher implements Dispatcher {
           continue;
         }
         queue.tasks.addLast(queued);
-        if (!queue.workerActive) {
-          queue.workerActive = true;
+        if (queue.worker == null) {
           try {
-            startWorker(key, queue);
+            startWorker(queue);
           } catch (final RuntimeException e) {
             // Worker failed to start (e.g. the JVM can't create the thread). Undo the enqueue
-            // so this key isn't wedged with workerActive=true and an undrained task, and
+            // so this key isn't wedged with a dead worker and an undrained task, and
             // pending doesn't leak (which would stall drain/backpressure). Re-throw to fail
             // fast.
-            queue.workerActive = false;
+            queue.worker = null;
             queue.tasks.removeLast();
             pending.decrementAndGet();
             throw e;
@@ -295,14 +285,14 @@ final class KeyOrderedDispatcher implements Dispatcher {
   /// The check-and-remove is atomic: `computeIfPresent` holds the map bin while the queue's
   /// monitor confirms it is reclaimable, and `dead` is set inside that same monitor section,
   /// so a dispatcher holding a stale reference to the evicted queue will observe `dead` and
-  /// retry, and a worker can never be mid-drain (that would mean `workerActive == true`).
+  /// retry, and a worker can never be mid-drain (its queue would have a `worker`).
   /// Returns `true` if a queue was evicted.
   private boolean evictOneIdle() {
     for (final var key : queues.keySet()) {
       final var removed = new AtomicBoolean(false);
       queues.computeIfPresent(key, (k, q) -> {
         synchronized (q) {
-          if (q.tasks.isEmpty() && !q.workerActive) {
+          if (q.tasks.isEmpty() && q.worker == null) {
             q.dead = true;
             removed.set(true);
             return null;
@@ -361,18 +351,9 @@ final class KeyOrderedDispatcher implements Dispatcher {
     };
   }
 
-  /// Starts a worker that drains the queue until empty. Called while holding the
-  /// queue's monitor (the new worker's first drain step re-acquires it, so it simply blocks
-  /// until the dispatching thread releases). Registers the worker in [#activeWorkers] BEFORE
-  /// starting it — not from inside the runnable — so [#close()]'s interrupt loop can't miss a
-  /// worker that has been started but hasn't run its first statement yet. (Registering inside
-  /// the runnable left a window where close() could time out and interrupt the set before the
-  /// new worker added itself, leaving it un-interrupted and able to run after shutdown closed
-  /// the offset manager / producer.) The runnable removes itself on exit; if `start()`
-  /// throws, we remove it as a fallback since the finally would never run.
   /// A factory validated at construction can still decline a later request, and
   /// `ThreadFactory.newThread` signals that with null. Without this the caller sees an opaque
-  /// NullPointerException raised after `workerActive` and `pending` were already advanced.
+  /// NullPointerException raised after `pending` was already advanced.
   ///
   /// @param thread the thread the factory returned
   /// @return that thread, when the factory produced one
@@ -383,30 +364,20 @@ final class KeyOrderedDispatcher implements Dispatcher {
     return thread;
   }
 
-  private void startWorker(final Object key, final KeyQueue queue) {
-    final var worker = requireThread(
-      workerFactory.newThread(() -> {
-        try {
-          drain(queue);
-        } finally {
-          activeWorkers.remove(Thread.currentThread());
-        }
-      })
-    );
-    worker.setName("kpipe-key-worker-" + System.identityHashCode(key));
-    activeWorkers.add(worker);
-    try {
-      worker.start();
-    } catch (final RuntimeException e) {
-      activeWorkers.remove(worker);
-      throw e;
-    }
+  /// Starts a worker that drains the queue until empty. Called while holding the queue's
+  /// monitor, which the worker's first drain step acquires again, so the worker waits until the
+  /// dispatching thread releases it. The queue holds its worker before the thread starts, so
+  /// [#close()] can interrupt a worker that has not run its first statement yet.
+  private void startWorker(final KeyQueue queue) {
+    final var worker = requireThread(workerFactory.newThread(() -> drain(queue)));
+    queue.worker = worker;
+    worker.start();
   }
 
   /// Inner drain loop for [#startWorker]. Pulls tasks under the queue's monitor; runs them
-  /// outside it. The exit decision (queue empty → `workerActive = false` → return) happens in
+  /// outside it. The exit decision (queue empty → `worker = null` → return) happens in
   /// the same monitor section as the failed poll, so an enqueue that lands while the worker
-  /// is deciding either is seen by this worker's next poll or finds `workerActive == false`
+  /// is deciding either is seen by this worker's next poll or finds no `worker`
   /// and starts a fresh worker — a task can never be stranded.
   private void drain(final KeyQueue queue) {
     while (true) {
@@ -414,7 +385,7 @@ final class KeyOrderedDispatcher implements Dispatcher {
       synchronized (queue) {
         task = queue.tasks.pollFirst();
         if (task == null) {
-          queue.workerActive = false;
+          queue.worker = null;
           return;
         }
       }
@@ -486,21 +457,20 @@ final class KeyOrderedDispatcher implements Dispatcher {
     return copy;
   }
 
-  /// Normalizes the raw `byte[]` Kafka key into something the map can index correctly. The
-  /// map uses `Object.equals`/`hashCode` to identify entries, but `byte[]` has
-  /// reference-based equality — two arrays with identical content would be treated as
-  /// distinct keys and break per-key serialization — so keys are wrapped in a `ByteBuffer` to
-  /// get content-based equality.
-  ///
-  /// The wrapper holds a **defensive copy** of the bytes (via `bytes.clone()`) so the map's
-  /// key identity cannot be invalidated by a caller mutating the original `byte[]` after
-  /// dispatch. Without the copy, post-dispatch mutation would change the buffer's
-  /// `equals`/`hashCode` and the map entry would become unreachable, leaking its queue.
+  /// The map key to look a record's queue up with. The map uses `equals` and `hashCode`, and a
+  /// `byte[]` has neither by content, so the bytes are wrapped in a `ByteBuffer`. The wrapper
+  /// shares the caller's array, so it must not enter the map: see [#ownedKey(byte[])].
   ///
   /// `null` keys all collapse to a single sentinel so they serialize through one queue.
-  private static Object normalizeKey(final byte[] rawKey) {
-    if (rawKey == null) return NULL_KEY;
-    return ByteBuffer.wrap(rawKey.clone());
+  private static Object lookupKey(final byte[] rawKey) {
+    return rawKey == null ? NULL_KEY : ByteBuffer.wrap(rawKey);
+  }
+
+  /// The map key to insert a new queue under. It holds a copy of the bytes. Without the copy, a
+  /// caller that changes its array after dispatch would change the key's `equals` and `hashCode`,
+  /// and the map entry would become unreachable and leak its queue.
+  private static Object ownedKey(final byte[] rawKey) {
+    return lookupKey(rawKey == null ? null : rawKey.clone());
   }
 
   @Override
@@ -533,31 +503,41 @@ final class KeyOrderedDispatcher implements Dispatcher {
       }
     }
     if (pending.get() > 0) {
-      LOGGER.log(
-        Level.WARNING,
-        "Closing KeyOrderedDispatcher with {0} in-flight records; interrupting {1} active worker(s)",
-        pending.get(),
-        activeWorkers.size()
-      );
       // Matches ParallelDispatcher's `executor.shutdownNow()` semantics — stuck workers get
       // interrupted so they don't outlive the consumer's offset manager + producer cleanup
       // inside a long-running JVM. Interrupt-aware user pipelines exit cleanly; CPU-bound
       // ones still run to completion (same caveat as PARALLEL).
-      for (final var w : activeWorkers) w.interrupt();
+      final var inFlight = pending.get();
+      final var interrupted = queues.values().stream().filter(KeyQueue::interruptWorker).count();
+      LOGGER.log(
+        Level.WARNING,
+        "Closed KeyOrderedDispatcher with {0} in-flight records; interrupted {1} active worker(s)",
+        inFlight,
+        interrupted
+      );
     }
   }
 
-  /// Per-key state: a serial FIFO queue of pending tasks, a flag that records whether a
-  /// virtual-thread worker is currently draining it, and a tombstone set by eviction. All
-  /// three fields are guarded by this object's monitor.
+  /// Per-key state: a serial FIFO queue of pending tasks, the worker that is currently
+  /// draining it or `null`, and a tombstone set by eviction. All three fields are guarded by this
+  /// object's monitor.
   private static final class KeyQueue {
 
     final ArrayDeque<QueuedTask> tasks = new ArrayDeque<>();
-    boolean workerActive = false;
+    Thread worker;
     /// Set (under the monitor, atomically with removal from the map) when eviction reclaims
     /// this queue. A dispatcher that obtained its reference before the removal observes the
     /// tombstone under the monitor and retries against the live map.
     boolean dead = false;
+
+    /// Interrupts the worker, if one is draining this queue.
+    ///
+    /// @return whether there was one
+    synchronized boolean interruptWorker() {
+      if (worker == null) return false;
+      worker.interrupt();
+      return true;
+    }
   }
 
   /// Pairs the per-record `processTask` with its `onComplete` callback. Replaces the
