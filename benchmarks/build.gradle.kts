@@ -121,7 +121,14 @@ jmh {
   resultFormat = jmhResultFormat
   resultsFile = jmhResultFile
 
-  jvmArgs = listOf("-Djava.io.tmpdir=$jmhTmpDir")
+  // Every arm creates a Kafka client per invocation, and a client logs its whole configuration at
+  // INFO. The Kafka clients and the compared libraries log through SLF4J, KPipe through
+  // java.util.logging, so both need the same level.
+  jvmArgs = listOf(
+    "-Djava.io.tmpdir=$jmhTmpDir",
+    "-Dorg.slf4j.simpleLogger.defaultLogLevel=warn",
+    "-Djava.util.logging.config.file=${layout.projectDirectory.file("logging.properties").asFile}",
+  )
 }
 
 tasks.withType<JavaCompile> {

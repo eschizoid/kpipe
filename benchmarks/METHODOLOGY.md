@@ -126,11 +126,15 @@ The Gradle JMH plugin is configured in `benchmarks/build.gradle.kts`. Defaults:
 | Time unit              | `s`                  | n/a                        |
 | Failure handling       | `failOnError = true` | n/a                        |
 | Forced GC              | `forceGC = false`    | n/a                        |
+| Log level              | `WARN`               | n/a                        |
 | Result format          | `TEXT`               | `-Pjmh.resultFormat=JSON`  |
 
 JMH can run a full garbage collection before each iteration. It is off, because a running Kafka consumer does not get
 one, and because it changes how often each arm collects while it is being measured. Every JMH capture up to and
 including 2026-12-24 had it on, so compare a later capture with those with care.
+
+The log level is `WARN` for every arm. Each invocation creates a Kafka client, and at `INFO` that client logs its whole
+configuration.
 
 Per-benchmark overrides:
 
@@ -155,20 +159,27 @@ capture as a supplement labeled with its machine; the numbers KPipe reports come
 ```bash
 ./gradlew :benchmarks:jmh \
   -Pjmh.includes='ParallelProcessingBenchmark|ParallelProcessingLatencyBenchmark' \
-  -Pjmh.warmupIterations=3 \
+  -Pjmh.warmupIterations=15 \
   -Pjmh.iterations=5 \
   -Pjmh.fork=5 \
   -Pjmh.profilers='gc' \
   -Pjmh.resultFormat=JSON
 ```
 
+Use 15 warmup iterations for `ParallelProcessingBenchmark`. After three, every fast arm is still speeding up while it is
+measured. In a [run with 15](https://github.com/eschizoid/kpipe/actions/runs/51900493638), the KPipe and Atleon arms
+gained most of their speed in the first ten. The arms do not process the same number of records in an iteration, because
+closing the consumer takes part of the iteration in the KPipe arms and in the raw loop, but not in the Atleon arms. An
+arm that is measured too early therefore loses more if it processes fewer records per iteration.
+
 Use five forks wherever the run fits. The 2026-06-20 CI capture at fork=2 produced 25%+ error bars and two cells where
 JMH could not compute a stable cross-fork stddev at all (`NaN` score-error). The CI job's limit is 360 minutes, the most
-a GitHub-hosted job can run, which fits five forks of the throughput arms at 0, 100 and 1000µs. Captures taken under the
-earlier 180-minute limit used three forks for throughput and two for the latency benchmark. Every capture states its
-fork count in its summary. The `gc` profiler adds allocation rate and GC count per benchmark — required input to the
-"throughput vs allocation-cost" trade-off. Afterwards, copy `build/results/jmh/results.json` into a folder for the
-capture's date, `results/YYYY-MM-DD/`, alongside a dated markdown snapshot per
+a GitHub-hosted job can run. With 15 warmup iterations and five forks, nine arms fit at one `workMicros` value, so
+dispatch one run per value. Compare arms within a value only, because each run gets its own machine. Captures taken
+under the earlier 180-minute limit used three forks for throughput and two for the latency benchmark. Every capture
+states its fork count in its summary. The `gc` profiler adds allocation rate and GC count per benchmark — required input
+to the "throughput vs allocation-cost" trade-off. Afterwards, copy `build/results/jmh/results.json` into a folder for
+the capture's date, `results/YYYY-MM-DD/`, alongside a dated markdown snapshot per
 [What to write down with every published number](#what-to-write-down-with-every-published-number).
 
 ### Quick smoke run (for local sanity-check)
@@ -199,24 +210,14 @@ same run rather than absolute records/s. Two things bound what's runnable:
    iteration at `workMicros=100000`) and `confluentPartition` is capped at the partition count (8-way), so both blow
    past GitHub's 6-hour job cap in the `10ms–100ms` regime. Exclude them and the parallel arms fit.
 
-**Low regime (the publishable cells — fits CI easily):**
+**One run per `workMicros` value, for example at 100µs:**
 
 ```bash
-./gradlew :benchmarks:jmh \
-  -Pjmh.includes='ParallelProcessing' \
-  -Pjmh.fork=2 -Pjmh.profilers='gc' -Pjmh.resultFormat=JSON \
-  -Pjmh.workMicros='0,100,1000'
-```
-
-**High regime (`10ms–100ms`, the I/O-hop range — fits CI only with the serial arms excluded):**
-
-```bash
-# Exclude singleThread + confluentPartition + atleonPartition; the `$` anchors keep `confluent` from also matching
+# Leaves out singleThread, confluentPartition and atleonPartition. The `$` anchors keep `confluent` from also matching
 # `confluentPartition` (JMH includes are substring regexes over the FQN, method name last).
-./gradlew :benchmarks:jmh \
-  -Pjmh.includes='ParallelProcessingBenchmark\.(kpipe$|kpipeKeyOrdered$|confluent$|confluentKey$|reactor$|atleonParallel$|atleonKey$|raw$|share$)' \
-  -Pjmh.fork=2 -Pjmh.profilers='gc' -Pjmh.resultFormat=JSON \
-  -Pjmh.workMicros='10000,35000,50000,100000'
+gh workflow run benchmarks.yaml \
+  -f includes='ParallelProcessingBenchmark\.(kpipe$|kpipeKeyOrdered$|confluent$|confluentKey$|reactor$|atleonParallel$|atleonKey$|raw$|share$)' \
+  -f warmup=15 -f iterations=5 -f fork=5 -f profilers=gc -f workMicros=100
 ```
 
 Arms and cells that do not fit the job limit, such as `singleThread` across the full sweep, can still be captured
