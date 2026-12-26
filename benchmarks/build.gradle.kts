@@ -85,9 +85,9 @@ jmh {
 
   // Override the hardcoded `workMicros` @Param at runtime. The full sweep
   // (0/100/1000/10000/35000/50000/100000) is an overnight run because the single-threaded arm is
-  // serial — 25k records × 100ms = ~42 min per iteration — which overflows CI's job cap. Pass
-  // `-Pjmh.workMicros=0,100,1000` to run only the publishable cells (the TEMPLATE reports exactly
-  // those three) so a capture fits in CI. Empty = the benchmark's own @Param default (full sweep).
+  // serial — 25k records × 100ms = ~42 min per iteration — which overflows CI's job cap. A published
+  // capture passes one value per CI run, such as `-Pjmh.workMicros=100`. Empty = the benchmark's own
+  // @Param default (full sweep).
   csvProp("jmh.workMicros")?.let { values ->
     benchmarkParameters.put("workMicros", objects.listProperty<String>().value(values))
   }
@@ -115,11 +115,20 @@ jmh {
   // overrides those annotations — which silently forced ParallelProcessingLatencyBenchmark to run
   // in throughput mode and emit no percentiles. Let the annotations be the source of truth.
   failOnError = true
-  forceGC = true
+  // When true, JMH runs a full GC before each iteration. A running Kafka consumer does not get one,
+  // so an arm collects only when its own garbage calls for it.
+  forceGC = false
   resultFormat = jmhResultFormat
   resultsFile = jmhResultFile
 
-  jvmArgs = listOf("-Djava.io.tmpdir=$jmhTmpDir")
+  // Every arm creates a Kafka client per invocation, and a client logs its whole configuration at
+  // INFO. The Kafka clients and the compared libraries log through SLF4J, KPipe through
+  // java.util.logging, so both need the same level.
+  jvmArgs = listOf(
+    "-Djava.io.tmpdir=$jmhTmpDir",
+    "-Dorg.slf4j.simpleLogger.defaultLogLevel=warn",
+    "-Djava.util.logging.config.file=${layout.projectDirectory.file("logging.properties").asFile}",
+  )
 }
 
 tasks.withType<JavaCompile> {

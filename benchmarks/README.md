@@ -115,9 +115,9 @@ can't be filtered this way):
 ```
 
 Common overrides: `-Pjmh.iterations`, `-Pjmh.warmupIterations`, `-Pjmh.fork`, `-Pjmh.profilers='gc'`,
-`-Pjmh.resultFormat=JSON`, and `-Pjmh.workMicros='0,100,1000'` to run only a subset of the `workMicros` cells (CI uses
-this to skip the multi-ms regime that blows past the job cap). The full matrix of recommended publishing / CI / smoke
-runs is in [`METHODOLOGY.md`](METHODOLOGY.md#jmh-configuration).
+`-Pjmh.resultFormat=JSON`, and `-Pjmh.workMicros='100'` to run only some of the `workMicros` cells. A published
+`ParallelProcessingBenchmark` capture uses 15 warmup iterations and one CI run per `workMicros` value. The full matrix
+of recommended publishing / CI / smoke runs is in [`METHODOLOGY.md`](METHODOLOGY.md#jmh-configuration).
 
 The latency of single records has its own task, which needs Docker, and its own workflow, which makes 20 runs and adds
 error bars:
