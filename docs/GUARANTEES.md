@@ -138,6 +138,13 @@ leaves less in flight between them, which in `KEY_ORDERED` mode also means fewer
 `max.poll.records`, widen the gap to match. A paused consumer **keeps polling**: paused partitions fetch nothing, but
 the poll keeps the consumer's group membership alive (no `max.poll.interval.ms` eviction).
 
+In `KEY_ORDERED` mode the partitions that have records to read share the limit. The Kafka client returns the records it
+fetched from one partition before it moves to the next, so a few partitions could otherwise fill the limit while the
+keys of the others wait. When a partition has `max.poll.records` more records in flight than the least loaded partition
+with records left, the next poll reads the others first. If the others have nothing ready, the consumer polls every
+partition again, so no partition waits for one without records. This applies to the classic group protocol, which is
+Kafka's default. With `group.protocol=consumer` a poll returns whatever the client has fetched.
+
 A consumer that stays at its limit pauses after almost every poll. Each pause is counted in the metrics, and the
 `Backpressure triggered` log line appears at most once every 30 seconds, with the number of pauses since the last one. A
 pause that lasts is logged again about every 30 seconds until it ends, with how long it has lasted and the records in

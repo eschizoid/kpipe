@@ -124,6 +124,9 @@ public class KPipeConsumer implements AutoCloseable {
   private final Set<String> deniedTopics = new HashSet<>();
   /// Whether the consumer uses Kafka's `consumer` group protocol rather than `classic`.
   private final boolean consumerGroupProtocol;
+  /// Shares the in-flight limit between partitions, or null when polls take whatever the client
+  /// returns. Consumer thread only.
+  private final PartitionBalancer balancer;
   /// Whether this consumer has been assigned a partition since it started. Consumer thread only.
   private boolean everAssigned;
 
@@ -300,11 +303,20 @@ public class KPipeConsumer implements AutoCloseable {
 
       this.pollFailures = new PollFailures(
         builder.pollFailureClock,
-        Duration.ofMillis(maxPollIntervalMillis(builder.kafkaProps))
+        Duration.ofMillis(numberOr(300_000, ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG, builder.kafkaProps))
       );
       this.consumerGroupProtocol = "consumer".equalsIgnoreCase(
         String.valueOf(builder.kafkaProps.get(ConsumerConfig.GROUP_PROTOCOL_CONFIG))
       );
+      // On the `consumer` protocol each lag reading waits for the client's network thread, and the
+      // assignment can change between two calls, so pausing a partition can throw.
+      this.balancer =
+        processingMode == ProcessingMode.KEY_ORDERED && !consumerGroupProtocol
+          ? new PartitionBalancer(
+              (int) numberOr(500, ConsumerConfig.MAX_POLL_RECORDS_CONFIG, builder.kafkaProps),
+              this::wakeIfBackpressureDrained
+            )
+          : null;
       this.healthController = new ConsumerHealthController(
         bp,
         settings.circuitBreaker(),
@@ -691,8 +703,7 @@ public class KPipeConsumer implements AutoCloseable {
             // `pausingOnAssign` before it is fetched. Records that arrive while paused
             // anyway have already advanced the position, so dropping them would lose
             // data; `processRecords` dispatches them, or moves the position back.
-            final var records =
-              awaitingProbe || healthController.heldByBackpressure() ? pollAfterWait() : pollRecords(pollTimeout);
+            final var records = awaitingProbe || healthController.heldByBackpressure() ? pollAfterWait() : pollEvenly();
             sampleLag();
             if (records != null && !records.isEmpty()) processRecords(records);
           }
@@ -1262,7 +1273,11 @@ public class KPipeConsumer implements AutoCloseable {
         return;
       }
       if (offsetManager != null) trackOffset(record);
-      dispatcher.dispatch(record, () -> processRecord(record), this::wakeIfBackpressureDrained);
+      dispatcher.dispatch(
+        record,
+        () -> processRecord(record),
+        balancer != null ? balancer.started(record) : this::wakeIfBackpressureDrained
+      );
     }
   }
 
@@ -1347,6 +1362,24 @@ public class KPipeConsumer implements AutoCloseable {
       : healthController.awaitingProbe();
     if (waiting) LockSupport.parkNanos(pollTimeout.toNanos());
     return pollRecords(Duration.ZERO);
+  }
+
+  /// Polls without the partitions that [PartitionBalancer] finds ahead of the others. When the
+  /// others have nothing ready, it polls again with every partition, so that no partition waits
+  /// for one without records.
+  ///
+  /// The skipped partitions are resumed before this returns, except when a pause was requested
+  /// meanwhile: the poll loop then pauses the rest on its next pass.
+  ///
+  /// @return the records fetched, or `null` when a poll was woken or failed
+  private ConsumerRecords<byte[], byte[]> pollEvenly() {
+    final var ahead = balancer != null ? balancer.ahead(kafkaConsumer) : List.<TopicPartition>of();
+    if (ahead.isEmpty()) return pollRecords(pollTimeout);
+    kafkaConsumer.pause(ahead);
+    final var records = pollRecords(Duration.ZERO);
+    if (isPaused()) return records;
+    kafkaConsumer.resume(kafkaConsumer.paused());
+    return records == null || !records.isEmpty() ? records : pollRecords(pollTimeout);
   }
 
   /// Processes a single Kafka consumer record by delegating to the [RecordProcessor] engine:
@@ -1607,14 +1640,14 @@ public class KPipeConsumer implements AutoCloseable {
     kafkaConsumer.subscribe(topics, pausingOnAssign(rebalanceListener, this::isPaused, kafkaConsumer));
   }
 
-  /// The configured `max.poll.interval.ms`, or Kafka's default when it is not set. A value that is
-  /// not a number is reported by the Kafka client when it is built.
-  private static long maxPollIntervalMillis(final Properties props) {
-    final var value = props.get(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG);
+  /// The number configured under `key`, or `fallback` when it is not set. A value that is not a
+  /// number is reported by the Kafka client when it is built.
+  private static long numberOr(final long fallback, final String key, final Properties props) {
+    final var value = props.get(key);
     try {
-      return value == null ? 300_000 : Long.parseLong(value.toString().trim());
+      return value == null ? fallback : Long.parseLong(value.toString().trim());
     } catch (final NumberFormatException e) {
-      return 300_000;
+      return fallback;
     }
   }
 
