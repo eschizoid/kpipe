@@ -46,15 +46,17 @@ competitive numbers.
 
 > **Which Parallel Consumer.** The arms use [`astubbs/parallel-consumer`](https://github.com/astubbs/parallel-consumer)
 > 0.6.0.0, published as `bz.stub.parallelconsumer`. It is the maintained fork of `confluentinc/parallel-consumer`, which
-> is no longer maintained. Captures up to 2026-12-26 used Confluent's 0.5.3.3, and their arms are called `confluent`,
-> `confluentKey` and `confluentPartition`.
+> is no longer maintained. The fork is built against kafka-clients 3.9.2, and the benchmarks run every arm on 4.3.0.
+> Captures up to 2026-12-26 used Confluent's 0.5.3.3, and their arms are called `confluent`, `confluentKey` and
+> `confluentPartition`.
 
-Two axes worth attention. **Threading model**: Loom-based (KPipe `PARALLEL`/`KEY_ORDERED`, Atleon, Reactor, share, raw)
-vs platform-threaded (single-threaded, Parallel Consumer's three modes) — Loom absorbs blocking work; platform pools
-don't. **Ordering coordination**: light (UNORDERED, KEY across many keys) vs heavy (CPC PARTITION's per-partition
-locks); the gap between Parallel Consumer's KEY and PARTITION modes makes this visible even though both have the same
-100-worker pool. At `workMicros=0` the suite measures framework overhead; at `workMicros=1000` it measures blocking-work
-scheduling. Those two questions often have different winners.
+Two axes to look at. **Threading model**: Loom-based (KPipe `PARALLEL`/`KEY_ORDERED`, Atleon, Reactor, share, raw) vs
+platform-threaded (single-threaded, Parallel Consumer's three modes) — Loom absorbs blocking work; platform pools don't.
+**Ordering coordination**: light (UNORDERED, KEY across many keys) vs heavy (PARTITION, one record at a time per
+partition). `parallelConsumerPartition` runs on the library's default buffer, and its throughput hardly changes with the
+work per record. The library's README advises setting `messageBufferSize` for this mode, so do not read that arm as what
+the library can reach. At `workMicros=0` the suite measures framework overhead; at `workMicros=1000` it measures
+blocking-work scheduling. Those two questions often have different winners.
 
 Atleon's broker-backed partition arm sets `max.poll.records=50` and uses greatest-batch-lag polling. The parallel and
 key-ordered arms use the receiver defaults for these settings. Both grouped arms use the default `innerPublishOn`
@@ -133,9 +135,9 @@ including 2026-12-24 had it on, so compare a later capture with those with care.
 
 The `jmh` Gradle task sets the log level to `WARN` for every arm. Each invocation creates a Kafka client, and at `INFO`
 that client logs its whole configuration. What remains is one warning per KPipe invocation that reaches the in-flight
-limit, and an error with a stack trace on some closes of the Parallel Consumer arms, which is not measured. Captures up
-to and including run [51900493638](https://github.com/eschizoid/kpipe/actions/runs/51900493638) logged at `INFO`, and
-the number of lines written during the measurement differs per arm, so do not compare later captures with those.
+limit. Captures up to and including run [51900493638](https://github.com/eschizoid/kpipe/actions/runs/51900493638)
+logged at `INFO`, and the number of lines written during the measurement differs per arm, so do not compare later
+captures with those.
 
 Per-benchmark overrides:
 
