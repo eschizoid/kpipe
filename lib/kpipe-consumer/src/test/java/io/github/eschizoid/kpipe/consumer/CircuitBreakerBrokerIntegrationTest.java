@@ -87,11 +87,15 @@ class CircuitBreakerBrokerIntegrationTest {
       );
 
       down.set(false);
-      TestAwaits.pollUntil(
-        () -> consumer.metrics().records().received() >= RECORDS && consumer.metrics().inFlight() == 0,
-        WAIT,
-        "every record received"
-      );
+      try {
+        TestAwaits.pollUntil(
+          () -> consumer.metrics().records().received() >= RECORDS && consumer.metrics().inFlight() == 0,
+          WAIT,
+          "every record received"
+        );
+      } catch (final AssertionError e) {
+        throw new AssertionError(e.getMessage() + ", but " + consumer.health() + " and " + consumer.metrics(), e);
+      }
       assertEquals(CircuitBreakerState.CLOSED, consumer.health().circuitBreaker());
     }
 

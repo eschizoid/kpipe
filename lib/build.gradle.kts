@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jreleaser.model.Active.ALWAYS
 import org.jreleaser.model.Active.NEVER
 
@@ -29,6 +30,8 @@ subprojects {
 
     tasks.withType<Test>().configureEach {
       useJUnitPlatform()
+      // The default prints a failure without its message, and CI keeps no test report.
+      testLogging { exceptionFormat = TestExceptionFormat.FULL }
 
       if (project.hasProperty("excludeTests")) {
         val excludePattern = project.property("excludeTests").toString()
