@@ -1,7 +1,7 @@
 package io.github.eschizoid.kpipe.benchmarks;
 
-import io.confluent.parallelconsumer.ParallelConsumerOptions;
-import io.confluent.parallelconsumer.ParallelStreamProcessor;
+import bz.stub.parallelconsumer.ParallelConsumerOptions;
+import bz.stub.parallelconsumer.ParallelStreamProcessor;
 import io.github.eschizoid.kpipe.consumer.KPipeConsumer;
 import io.github.eschizoid.kpipe.consumer.ProcessingMode;
 import io.github.eschizoid.kpipe.pipeline.MessageFormat;
@@ -260,7 +260,7 @@ public final class PerRecordLatencyHarness {
       case kpipeSequential -> startKpipe(topic, bootstrap, ProcessingMode.SEQUENTIAL, sink);
       case kpipeParallel -> startKpipe(topic, bootstrap, ProcessingMode.PARALLEL, sink);
       case kpipeKeyOrdered -> startKpipe(topic, bootstrap, ProcessingMode.KEY_ORDERED, sink);
-      case confluentUnordered -> startConfluent(topic, bootstrap, sink);
+      case parallelConsumerUnordered -> startParallelConsumer(topic, bootstrap, sink);
       case rawVirtualThreads -> startRaw(topic, bootstrap, sink);
     };
   }
@@ -287,12 +287,16 @@ public final class PerRecordLatencyHarness {
     return consumer::close;
   }
 
-  private static AutoCloseable startConfluent(final String topic, final String bootstrap, final Consumer<byte[]> sink) {
-    final var kafkaConsumer = new KafkaConsumer<byte[], byte[]>(consumerProps(bootstrap, "latency-confluent"));
+  private static AutoCloseable startParallelConsumer(
+    final String topic,
+    final String bootstrap,
+    final Consumer<byte[]> sink
+  ) {
+    final var kafkaConsumer = new KafkaConsumer<byte[], byte[]>(consumerProps(bootstrap, "latency-parallel-consumer"));
     final var processor = ParallelStreamProcessor.createEosStreamProcessor(
       ParallelConsumerOptions.<byte[], byte[]>builder()
         .ordering(ParallelConsumerOptions.ProcessingOrder.UNORDERED)
-        .maxConcurrency(ParallelProcessingBenchmarkInfrastructure.CONFLUENT_MAX_CONCURRENCY)
+        .maxConcurrency(ParallelProcessingBenchmarkInfrastructure.PARALLEL_CONSUMER_MAX_CONCURRENCY)
         .ignoreReflectiveAccessExceptionsForAutoCommitDisabledCheck(true)
         .consumer(kafkaConsumer)
         .build()
@@ -432,7 +436,7 @@ public final class PerRecordLatencyHarness {
     kpipeSequential,
     kpipeParallel,
     kpipeKeyOrdered,
-    confluentUnordered,
+    parallelConsumerUnordered,
     rawVirtualThreads,
   }
 
