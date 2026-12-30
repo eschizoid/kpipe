@@ -792,9 +792,10 @@ public class KPipeConsumer implements AutoCloseable {
   }
 
   /// Pauses or resumes partitions that may stop being assigned meanwhile. On the consumer group
-  /// protocol the Kafka client changes the assignment on a thread of its own, so a partition can be
-  /// gone between reading it and changing it. The client then throws and leaves the partitions
-  /// after it unchanged, so `change` runs again.
+  /// protocol the Kafka client drops the assignment on a thread of its own when it loses its
+  /// membership in the group, so a partition can be gone between reading it and changing it. The
+  /// client then throws and leaves the partitions after it unchanged, so `change` runs again. The
+  /// assignment only grows inside `poll`, so it cannot do so forever.
   ///
   /// @param kafka  the Kafka consumer the partitions are assigned to
   /// @param change reads the partitions and pauses or resumes them

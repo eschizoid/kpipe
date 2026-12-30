@@ -17,10 +17,10 @@ import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
 
-/// On the consumer group protocol the Kafka client changes the assignment on its own thread, so a
-/// partition can be gone between reading the assignment and pausing or resuming it. The client
-/// then throws `IllegalStateException`, which the mock does as well.
-class PauseDuringRebalanceTest {
+/// On the consumer group protocol the Kafka client drops its assignment on its own thread when it
+/// loses its membership, so a partition can be gone between reading the assignment and pausing or
+/// resuming it. The client then throws `IllegalStateException`, which the mock does as well.
+class PauseWhileLosingPartitionsTest {
 
   private static final String TOPIC = "orders";
   private static final TopicPartition KEPT = new TopicPartition(TOPIC, 0);
