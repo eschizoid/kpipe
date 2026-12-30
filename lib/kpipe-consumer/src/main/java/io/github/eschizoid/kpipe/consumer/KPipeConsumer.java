@@ -696,9 +696,9 @@ public class KPipeConsumer implements AutoCloseable {
               // the paused path acts on. The `isRunning()` arm catches a close()
               // landing between the recheck above and this line.
               if (!isRunning() || Thread.interrupted()) break;
-              kafkaConsumer.pause(kafkaConsumer.assignment());
+              whileAssigned(kafkaConsumer, () -> kafkaConsumer.pause(kafkaConsumer.assignment()));
             } else if (!kafkaConsumer.paused().isEmpty()) {
-              kafkaConsumer.resume(kafkaConsumer.paused());
+              whileAssigned(kafkaConsumer, () -> kafkaConsumer.resume(kafkaConsumer.paused()));
             }
 
             // Paused or not, keep calling poll(). With every partition paused the fetch
@@ -780,7 +780,8 @@ public class KPipeConsumer implements AutoCloseable {
       @Override
       public void onPartitionsAssigned(final Collection<TopicPartition> partitions) {
         if (delegate != null) delegate.onPartitionsAssigned(partitions);
-        if (paused.getAsBoolean()) kafka.pause(partitions);
+        if (!paused.getAsBoolean()) return;
+        whileAssigned(kafka, () -> kafka.pause(partitions.stream().filter(kafka.assignment()::contains).toList()));
       }
 
       @Override
@@ -788,6 +789,26 @@ public class KPipeConsumer implements AutoCloseable {
         if (delegate != null) delegate.onPartitionsLost(partitions);
       }
     };
+  }
+
+  /// Pauses or resumes partitions that may stop being assigned meanwhile. On the consumer group
+  /// protocol the Kafka client changes the assignment on a thread of its own, so a partition can be
+  /// gone between reading it and changing it. The client then throws and leaves the partitions
+  /// after it unchanged, so `change` runs again.
+  ///
+  /// @param kafka  the Kafka consumer the partitions are assigned to
+  /// @param change reads the partitions and pauses or resumes them
+  /// @throws IllegalStateException if `change` threw it and no partition was taken away
+  private static void whileAssigned(final Consumer<?, ?> kafka, final Runnable change) {
+    while (true) {
+      final var before = kafka.assignment();
+      try {
+        change.run();
+        return;
+      } catch (final IllegalStateException e) {
+        if (kafka.assignment().containsAll(before)) throw e;
+      }
+    }
   }
 
   /// Tracks `record` with the offset manager. A manager that throws, an `Error` included, is
