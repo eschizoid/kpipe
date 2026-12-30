@@ -41,7 +41,7 @@ dependencies {
 //
 // Dependabot rewrites every "group:name:version" literal of a dependency it updates, and it updates kafka-clients
 // for the libraries, so the coordinate is spelled in parts. scripts/check-pins.sh fails a build that moves it.
-val parallelConsumerKafkaClients = listOf("org.apache.kafka", "kafka-clients", "4.3.0").joinToString(":")
+val parallelConsumerKafkaClients = listOf("org.apache.kafka", "kafka-clients", "4.4.0").joinToString(":")
 configurations.configureEach {
   resolutionStrategy.force(parallelConsumerKafkaClients)
 }
