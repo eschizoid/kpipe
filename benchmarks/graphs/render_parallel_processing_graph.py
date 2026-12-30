@@ -67,6 +67,8 @@ def arm_of(e):
     return e["benchmark"].rsplit(".", 1)[1]
 
 
+if {arm_of(e) for e in data} & CONFLUENT.keys() and {arm_of(e) for e in data} & set(CONFLUENT.values()):
+    ap.error("the results mix Confluent's Parallel Consumer with the maintained fork, so they cannot share one graph")
 PC = "Confluent PC" if any(arm_of(e) in CONFLUENT for e in data) else "Parallel Consumer"
 PC_LONG = "Confluent Parallel Consumer" if PC == "Confluent PC" else PC
 
