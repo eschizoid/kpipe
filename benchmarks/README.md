@@ -37,10 +37,10 @@ different winners.
 | `kpipe`                     | KPipe `PARALLEL` — virtual-thread-per-record (Loom), no pool            | none          |
 | `kpipeKeyOrdered`           | KPipe `KEY_ORDERED` — per-key serial queues, VT-drained                 | per-key       |
 | `share`                     | Kafka Share Consumer (KIP-932) + `newVirtualThreadPerTaskExecutor`      | none          |
-| `parallelConsumer`          | Parallel Consumer, `ProcessingOrder.UNORDERED` (100-worker pool)        | none          |
+| `parallelConsumer`          | Parallel Consumer, `ProcessingOrder.UNORDERED` (1,000-worker pool)      | none          |
 | `parallelConsumerKey`       | Parallel Consumer, `ProcessingOrder.KEY`                                | per-key       |
 | `parallelConsumerPartition` | Parallel Consumer, `ProcessingOrder.PARTITION`                          | per-partition |
-| `reactor`                   | Reactor Kafka, `Flux.parallel(100)`                                     | none          |
+| `reactor`                   | Reactor Kafka, `Flux.parallel(1000)`                                    | none          |
 | `atleonPartition`           | Atleon Alo API, `groupBy(ConsumerRecord::partition, Integer.MAX_VALUE)` | per-partition |
 | `atleonParallel`            | Atleon Alo API, `flatMap` with `Integer.MAX_VALUE` concurrency          | none          |
 | `atleonKey`                 | Atleon Alo API, `groupByWithAutoComplete`, serial within each key       | per-key       |

@@ -101,7 +101,7 @@ public final class ParallelProcessingBenchmarkInfrastructure {
   static final int KEY_CARDINALITY = 1_000;
 
   /// Parallel Consumer max concurrency (number of worker threads it spins up).
-  static final int PARALLEL_CONSUMER_MAX_CONCURRENCY = 100;
+  static final int PARALLEL_CONSUMER_MAX_CONCURRENCY = 1_000;
 
   /// Safety timeout for per-invocation completion checks. Generous so a single slow first poll
   /// on container startup doesn't kill an iteration. Steady-state iterations finish well under
@@ -421,7 +421,7 @@ public final class ParallelProcessingBenchmarkInfrastructure {
   /// Parallel Consumer with `ProcessingOrder.KEY` — at most one in-flight record per
   /// record key, but different keys process concurrently up to `maxConcurrency`. The cross-library
   /// counterpart to KPipe KEY_ORDERED for the "what does per-key ordering cost?" question. Same
-  /// 100-worker platform-thread pool as the UNORDERED arm; only the ordering changes.
+  /// platform-thread pool as the UNORDERED arm; only the ordering changes.
   @State(Scope.Thread)
   public static class ParallelConsumerKeyInvocationContext {
 

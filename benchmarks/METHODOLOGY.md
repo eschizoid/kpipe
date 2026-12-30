@@ -35,10 +35,10 @@ competitive numbers.
 | **KPipe (PARALLEL)**                      | Virtual thread per record (Loom)                                                            | none              | Unbounded (virtual-thread-per-record); the consumer's in-flight watermark caps memory |
 | **KPipe (KEY_ORDERED)**                   | Per-key serial queues, each drained by a virtual thread                                     | **per-key**       | Unbounded across keys; serial within a key                                            |
 | **Kafka Share Consumer (KIP-932)**        | One `KafkaShareConsumer` + `newVirtualThreadPerTaskExecutor`, per-poll-batch barrier        | none              | Unbounded virtual threads; barrier bounds it to one in-flight batch                   |
-| **Parallel Consumer (UNORDERED)**         | Platform-thread worker pool, `ProcessingOrder.UNORDERED`                                    | none              | `maxConcurrency=100`                                                                  |
-| **Parallel Consumer (KEY)**               | Same pool, `ProcessingOrder.KEY`                                                            | **per-key**       | `maxConcurrency=100`; at most one in-flight per key                                   |
-| **Parallel Consumer (PARTITION)**         | Same pool, `ProcessingOrder.PARTITION`                                                      | **per-partition** | `maxConcurrency=100`; capped at partition count (8)                                   |
-| **Reactor Kafka**                         | `Flux.parallel(N)` rails on a virtual-thread scheduler                                      | none              | `parallel(100)` to match Parallel Consumer's pool size                                |
+| **Parallel Consumer (UNORDERED)**         | Platform-thread worker pool, `ProcessingOrder.UNORDERED`                                    | none              | `maxConcurrency=1000`                                                                 |
+| **Parallel Consumer (KEY)**               | Same pool, `ProcessingOrder.KEY`                                                            | **per-key**       | `maxConcurrency=1000`; at most one in-flight per key                                  |
+| **Parallel Consumer (PARTITION)**         | Same pool, `ProcessingOrder.PARTITION`                                                      | **per-partition** | `maxConcurrency=1000`; capped at partition count (8)                                  |
+| **Reactor Kafka**                         | `Flux.parallel(N)` rails on a virtual-thread scheduler                                      | none              | `parallel(1000)` to match Parallel Consumer's pool size                               |
 | **Atleon (PARALLEL)**                     | Alo `flatMap` on a virtual-thread-per-task scheduler                                        | none              | `Integer.MAX_VALUE` concurrency; 10,000-record in-flight limit (matches KPipe)        |
 | **Atleon (KEY_ORDERED)**                  | Alo `groupByWithAutoComplete` with groups on a virtual-thread scheduler                     | **per-key**       | `Integer.MAX_VALUE` group concurrency; serial within a key                            |
 | **Atleon (PARTITION)**                    | Alo `groupBy(ConsumerRecord::partition, Integer.MAX_VALUE)` with a virtual-thread scheduler | **per-partition** | Up to 8 partition workers; serial within a partition                                  |
@@ -49,6 +49,10 @@ competitive numbers.
 > is no longer maintained. The fork is built against kafka-clients 3.9.2, and the benchmarks run every arm on 4.3.0.
 > Captures up to 2026-12-26 used Confluent's 0.5.3.3, and their arms are called `confluent`, `confluentKey` and
 > `confluentPartition`.
+>
+> **How many records at a time.** Parallel Consumer and Reactor Kafka process at most 1,000 records at a time, the value
+> in the setup example of Parallel Consumer's README. Captures up to 2026-12-26 used 100. Parallel Consumer needs one
+> platform thread for each record it processes, so the arms do not use the 10,000 of KPipe and Atleon.
 
 Two axes to look at. **Threading model**: Loom-based (KPipe `PARALLEL`/`KEY_ORDERED`, Atleon, Reactor, share, raw) vs
 platform-threaded (single-threaded, Parallel Consumer's three modes) — Loom absorbs blocking work; platform pools don't.

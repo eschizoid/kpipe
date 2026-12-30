@@ -70,6 +70,7 @@ def arm_of(e):
 if {arm_of(e) for e in data} & CONFLUENT.keys() and {arm_of(e) for e in data} & set(CONFLUENT.values()):
     ap.error("the results mix Confluent's Parallel Consumer with the maintained fork, so they cannot share one graph")
 PC = "Confluent PC" if any(arm_of(e) in CONFLUENT for e in data) else "Parallel Consumer"
+LIMIT = "100" if PC == "Confluent PC" else "1,000"
 PC_LONG = "Confluent Parallel Consumer" if PC == "Confluent PC" else PC
 
 ARMS = {  # arm -> (label, css class, color)
@@ -280,7 +281,7 @@ notes = [
     f"  KPipe PARALLEL ÷ Atleon parallel {per_work('kpipe', 'atleonParallel')}",
     f"  KPipe KEY_ORDERED ÷ Atleon key-ordered {per_work('kpipeKeyOrdered', 'atleonKey')}",
     f"  KPipe PARALLEL ÷ raw {per_work('kpipe', 'raw')}",
-    f"• {PC} and Reactor Kafka are set to process up to 100 records at once, KPipe and Atleon up to 10,000. With "
+    f"• {PC} and Reactor Kafka are set to process up to {LIMIT} records at once, KPipe and Atleon up to 10,000. With "
     "longer work, that setting decides most of the gap.",
     "• Each time per record is a run on its own machine when the captures are separate, so compare bars within a group.",
     "• Collections include those during the setup and teardown of each run, which take most of the time of some arms.",
