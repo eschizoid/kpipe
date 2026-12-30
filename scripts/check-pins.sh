@@ -5,10 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 fail=0
-# Confluent Parallel Consumer 0.5.3.3 processes no records on kafka-clients 4.4.0; see
+# Parallel Consumer 0.6.0.0 processes no records on kafka-clients 4.4.0; see
 # benchmarks/build.gradle.kts.
 if ! grep -qF 'listOf("org.apache.kafka", "kafka-clients", "4.3.0")' benchmarks/build.gradle.kts; then
-  echo "PIN MOVED: benchmarks/build.gradle.kts must pin kafka-clients 4.3.0 for Confluent Parallel Consumer"
+  echo "PIN MOVED: benchmarks/build.gradle.kts must pin kafka-clients 4.3.0 for Parallel Consumer"
   fail=1
 fi
 
