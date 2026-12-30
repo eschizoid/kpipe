@@ -2,8 +2,8 @@
 
 JMH benchmarks (plus one non-JMH latency harness) for KPipe. Two design-validation benches pit KPipe against a
 hand-rolled straw man; a competitive suite pits KPipe against the alternatives a JVM team would actually pick (Kafka
-Share Consumer, Confluent Parallel Consumer, Reactor Kafka, Atleon, a raw `KafkaConsumer + virtual threads`, and a
-single-threaded consumer); and three micro-benches isolate internals.
+Share Consumer, Parallel Consumer, Reactor Kafka, Atleon, a raw `KafkaConsumer + virtual threads`, and a single-threaded
+consumer); and three micro-benches isolate internals.
 
 **The numbers live in [`results/`](results), in one folder per day, with one dated snapshot per capture.** Embedding a
 single run here is how the old README drifted out of sync. Read [`METHODOLOGY.md`](METHODOLOGY.md) before quoting any
@@ -32,31 +32,31 @@ different winners.
 
 **`ParallelProcessingBenchmark` — throughput, 12 arms:**
 
-| Arm                  | Runtime                                                                    | Ordering      |
-| -------------------- | -------------------------------------------------------------------------- | ------------- |
-| `kpipe`              | KPipe `PARALLEL` — virtual-thread-per-record (Loom), no pool               | none          |
-| `kpipeKeyOrdered`    | KPipe `KEY_ORDERED` — per-key serial queues, VT-drained                    | per-key       |
-| `share`              | Kafka Share Consumer (KIP-932) + `newVirtualThreadPerTaskExecutor`         | none          |
-| `confluent`          | Confluent Parallel Consumer, `ProcessingOrder.UNORDERED` (100-worker pool) | none          |
-| `confluentKey`       | Confluent PC, `ProcessingOrder.KEY`                                        | per-key       |
-| `confluentPartition` | Confluent PC, `ProcessingOrder.PARTITION`                                  | per-partition |
-| `reactor`            | Reactor Kafka, `Flux.parallel(100)`                                        | none          |
-| `atleonPartition`    | Atleon Alo API, `groupBy(ConsumerRecord::partition, Integer.MAX_VALUE)`    | per-partition |
-| `atleonParallel`     | Atleon Alo API, `flatMap` with `Integer.MAX_VALUE` concurrency             | none          |
-| `atleonKey`          | Atleon Alo API, `groupByWithAutoComplete`, serial within each key          | per-key       |
-| `raw`                | Raw `KafkaConsumer` + `newVirtualThreadPerTaskExecutor`                    | none          |
-| `singleThread`       | Single-threaded `KafkaConsumer`, inline processing (the floor)             | per-partition |
+| Arm                         | Runtime                                                                 | Ordering      |
+| --------------------------- | ----------------------------------------------------------------------- | ------------- |
+| `kpipe`                     | KPipe `PARALLEL` — virtual-thread-per-record (Loom), no pool            | none          |
+| `kpipeKeyOrdered`           | KPipe `KEY_ORDERED` — per-key serial queues, VT-drained                 | per-key       |
+| `share`                     | Kafka Share Consumer (KIP-932) + `newVirtualThreadPerTaskExecutor`      | none          |
+| `parallelConsumer`          | Parallel Consumer, `ProcessingOrder.UNORDERED` (100-worker pool)        | none          |
+| `parallelConsumerKey`       | Parallel Consumer, `ProcessingOrder.KEY`                                | per-key       |
+| `parallelConsumerPartition` | Parallel Consumer, `ProcessingOrder.PARTITION`                          | per-partition |
+| `reactor`                   | Reactor Kafka, `Flux.parallel(100)`                                     | none          |
+| `atleonPartition`           | Atleon Alo API, `groupBy(ConsumerRecord::partition, Integer.MAX_VALUE)` | per-partition |
+| `atleonParallel`            | Atleon Alo API, `flatMap` with `Integer.MAX_VALUE` concurrency          | none          |
+| `atleonKey`                 | Atleon Alo API, `groupByWithAutoComplete`, serial within each key       | per-key       |
+| `raw`                       | Raw `KafkaConsumer` + `newVirtualThreadPerTaskExecutor`                 | none          |
+| `singleThread`              | Single-threaded `KafkaConsumer`, inline processing (the floor)          | per-partition |
 
-**`ParallelProcessingLatencyBenchmark` — latency** (`kpipe`, `kpipeKeyOrdered`, `confluent`, `confluentKey`, `reactor`,
-`atleonPartition`, `atleonParallel`, `atleonKey`, `raw`): declares `@BenchmarkMode({SampleTime, AverageTime})`.
-`SampleTime` reports p50/p95/p99 and `AverageTime` reports the mean. Every arm uses
-`@OperationsPerInvocation(TARGET_MESSAGES)`, so JMH already divides batch completion time by 25,000 and reports
+**`ParallelProcessingLatencyBenchmark` — latency** (`kpipe`, `kpipeKeyOrdered`, `parallelConsumer`,
+`parallelConsumerKey`, `reactor`, `atleonPartition`, `atleonParallel`, `atleonKey`, `raw`): declares
+`@BenchmarkMode({SampleTime, AverageTime})`. `SampleTime` reports p50/p95/p99 and `AverageTime` reports the mean. Every
+arm uses `@OperationsPerInvocation(TARGET_MESSAGES)`, so JMH already divides batch completion time by 25,000 and reports
 amortized **ms/record**. Multiply by `TARGET_MESSAGES` to recover batch-drain time. These measurements describe complete
 batches, not individual record latency.
 
 **`PerRecordLatencyHarness` — latency of single records (not JMH).** It sends records at random moments and measures how
 long each one takes until its work is done, with every arm and load in a JVM of its own. Arms: `kpipeSequential`,
-`kpipeParallel`, `kpipeKeyOrdered`, `rawVirtualThreads` and, only when asked for, `confluentUnordered`. See
+`kpipeParallel`, `kpipeKeyOrdered`, `rawVirtualThreads` and, only when asked for, `parallelConsumerUnordered`. See
 [METHODOLOGY.md](METHODOLOGY.md#per-record-latency-harness-true-tail-latency).
 
 All Atleon contexts use low-level `KafkaReceiver.receiveManual` and convert records with
@@ -80,7 +80,7 @@ scheduler, so a final key-group completion racing with disposal can log `Rejecte
 
 The KPipe-only MockConsumer key-dispatch benchmark compares `PARALLEL` and `KEY_ORDERED`. Its `dispatch` arm processes
 10,000 records in one partition and requires no Docker. KPipe has no `PARTITION` mode; compare `atleonPartition` to
-`confluentPartition` in the broker-backed suite.
+`parallelConsumerPartition` in the broker-backed suite.
 
 ### Micro-benchmarks (MockConsumer, no broker)
 
@@ -110,7 +110,7 @@ can't be filtered this way):
 # The whole competitive throughput suite (Docker required)
 ./gradlew :benchmarks:jmh -Pjmh.includes='ParallelProcessingBenchmark'
 
-# A single arm — the `$` anchor keeps `confluent` from also matching `confluentKey`/`confluentPartition`
+# A single arm — the `$` anchor keeps `parallelConsumer` from also matching `parallelConsumerKey`/`parallelConsumerPartition`
 ./gradlew :benchmarks:jmh -Pjmh.includes='ParallelProcessingBenchmark\.kpipe$' -Pjmh.fork=1 -Pjmh.iterations=1
 ```
 
@@ -152,7 +152,7 @@ The latest KPipe-vs-alternatives visual is regenerated from a `gc`-profiled `Par
 [2026-12-26 CI capture](results/2026-12-26/2026-12-26-ci-parallel.md), which runs five forks with every framework arm
 tracking its offsets, and measures allocation with JMH 1.37:
 
-![ParallelProcessingBenchmark: KPipe vs Atleon, Confluent Parallel Consumer, Reactor Kafka, the Share Consumer and raw virtual threads](graphs/parallel_processing_gc_comparison.svg)
+![ParallelProcessingBenchmark: KPipe vs Atleon, Parallel Consumer, Reactor Kafka, the Share Consumer and raw virtual threads](graphs/parallel_processing_gc_comparison.svg)
 
 Regenerate it from a new capture with the standard-library script next to it. It takes one results file per `workMicros`
 value, or one file with all of them:

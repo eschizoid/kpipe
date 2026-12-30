@@ -5,15 +5,15 @@ a single number from a single run, read this first.
 
 ## What the suite measures
 
-| Bench                                | Question it answers                                                                                                                                                                                                 |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `JsonPipelineBenchmark`              | What does KPipe's single-SerDe-cycle save vs naive byte-to-byte chaining? (Design validation, not competitive.)                                                                                                     |
-| `AvroPipelineBenchmark`              | What does zero-copy magic-byte handling save vs `Arrays.copyOfRange`? (Design validation.)                                                                                                                          |
-| `ParallelProcessingBenchmark`        | How does **throughput** compare across KPipe (PARALLEL + KEY_ORDERED), the Kafka Share Consumer (KIP-932), Confluent Parallel Consumer, Reactor Kafka, Atleon, and a hand-rolled `KafkaConsumer + virtual threads`? |
-| `ParallelProcessingLatencyBenchmark` | How do KPipe, Confluent PC, Reactor, Atleon, and raw `KafkaConsumer + VT` compare on **batch-amortized latency** (p50, p95, p99)?                                                                                   |
-| `PerRecordLatencyHarness`            | How long does a **single record** take (p50 to p99.9) in KPipe SEQUENTIAL, PARALLEL and KEY_ORDERED, next to raw `KafkaConsumer + VT`? (Not JMH — see below.)                                                       |
-| `BatchSinkLatencyBenchmark`          | What does `Stream.toBatch(...)` save when the destination has nontrivial per-call cost?                                                                                                                             |
-| `ConsumerLoopBenchmark`              | How much time does the consumer loop itself take in KPipe, Atleon and a raw loop, and how much of it is offset tracking? No broker.                                                                                 |
+| Bench                                | Question it answers                                                                                                                                                                                       |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `JsonPipelineBenchmark`              | What does KPipe's single-SerDe-cycle save vs naive byte-to-byte chaining? (Design validation, not competitive.)                                                                                           |
+| `AvroPipelineBenchmark`              | What does zero-copy magic-byte handling save vs `Arrays.copyOfRange`? (Design validation.)                                                                                                                |
+| `ParallelProcessingBenchmark`        | How does **throughput** compare across KPipe (PARALLEL + KEY_ORDERED), the Kafka Share Consumer (KIP-932), Parallel Consumer, Reactor Kafka, Atleon, and a hand-rolled `KafkaConsumer + virtual threads`? |
+| `ParallelProcessingLatencyBenchmark` | How do KPipe, Parallel Consumer, Reactor, Atleon, and raw `KafkaConsumer + VT` compare on **batch-amortized latency** (p50, p95, p99)?                                                                    |
+| `PerRecordLatencyHarness`            | How long does a **single record** take (p50 to p99.9) in KPipe SEQUENTIAL, PARALLEL and KEY_ORDERED, next to raw `KafkaConsumer + VT`? (Not JMH — see below.)                                             |
+| `BatchSinkLatencyBenchmark`          | What does `Stream.toBatch(...)` save when the destination has nontrivial per-call cost?                                                                                                                   |
+| `ConsumerLoopBenchmark`              | How much time does the consumer loop itself take in KPipe, Atleon and a raw loop, and how much of it is offset tracking? No broker.                                                                       |
 
 The first two are KPipe-vs-straw-man. They show the design choices paid off but are not competitive claims. Use them in
 design docs, not in pitches.
@@ -29,35 +29,32 @@ competitive numbers.
 
 ## What the parallel runtimes look like
 
-| Runtime                                     | Concurrency primitive                                                                       | Ordering          | Configured concurrency                                                                |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------- |
-| **Single-threaded `KafkaConsumer`**         | One platform thread, `poll()` + inline processing, no fan-out                               | **per-partition** | 1 thread (the floor; the default most teams ship with)                                |
-| **KPipe (PARALLEL)**                        | Virtual thread per record (Loom)                                                            | none              | Unbounded (virtual-thread-per-record); the consumer's in-flight watermark caps memory |
-| **KPipe (KEY_ORDERED)**                     | Per-key serial queues, each drained by a virtual thread                                     | **per-key**       | Unbounded across keys; serial within a key                                            |
-| **Kafka Share Consumer (KIP-932)**          | One `KafkaShareConsumer` + `newVirtualThreadPerTaskExecutor`, per-poll-batch barrier        | none              | Unbounded virtual threads; barrier bounds it to one in-flight batch                   |
-| **Confluent Parallel Consumer (UNORDERED)** | Platform-thread worker pool, `ProcessingOrder.UNORDERED`                                    | none              | `maxConcurrency=100`                                                                  |
-| **Confluent Parallel Consumer (KEY)**       | Same pool, `ProcessingOrder.KEY`                                                            | **per-key**       | `maxConcurrency=100`; at most one in-flight per key                                   |
-| **Confluent Parallel Consumer (PARTITION)** | Same pool, `ProcessingOrder.PARTITION`                                                      | **per-partition** | `maxConcurrency=100`; capped at partition count (8)                                   |
-| **Reactor Kafka**                           | `Flux.parallel(N)` rails on a virtual-thread scheduler                                      | none              | `parallel(100)` to match Confluent's pool size                                        |
-| **Atleon (PARALLEL)**                       | Alo `flatMap` on a virtual-thread-per-task scheduler                                        | none              | `Integer.MAX_VALUE` concurrency; 10,000-record in-flight limit (matches KPipe)        |
-| **Atleon (KEY_ORDERED)**                    | Alo `groupByWithAutoComplete` with groups on a virtual-thread scheduler                     | **per-key**       | `Integer.MAX_VALUE` group concurrency; serial within a key                            |
-| **Atleon (PARTITION)**                      | Alo `groupBy(ConsumerRecord::partition, Integer.MAX_VALUE)` with a virtual-thread scheduler | **per-partition** | Up to 8 partition workers; serial within a partition                                  |
-| **Raw `KafkaConsumer` + virtual threads**   | `Executors.newVirtualThreadPerTaskExecutor()` driven from a platform-thread poll loop       | none              | Unbounded virtual threads                                                             |
+| Runtime                                   | Concurrency primitive                                                                       | Ordering          | Configured concurrency                                                                |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------- |
+| **Single-threaded `KafkaConsumer`**       | One platform thread, `poll()` + inline processing, no fan-out                               | **per-partition** | 1 thread (the floor; the default most teams ship with)                                |
+| **KPipe (PARALLEL)**                      | Virtual thread per record (Loom)                                                            | none              | Unbounded (virtual-thread-per-record); the consumer's in-flight watermark caps memory |
+| **KPipe (KEY_ORDERED)**                   | Per-key serial queues, each drained by a virtual thread                                     | **per-key**       | Unbounded across keys; serial within a key                                            |
+| **Kafka Share Consumer (KIP-932)**        | One `KafkaShareConsumer` + `newVirtualThreadPerTaskExecutor`, per-poll-batch barrier        | none              | Unbounded virtual threads; barrier bounds it to one in-flight batch                   |
+| **Parallel Consumer (UNORDERED)**         | Platform-thread worker pool, `ProcessingOrder.UNORDERED`                                    | none              | `maxConcurrency=100`                                                                  |
+| **Parallel Consumer (KEY)**               | Same pool, `ProcessingOrder.KEY`                                                            | **per-key**       | `maxConcurrency=100`; at most one in-flight per key                                   |
+| **Parallel Consumer (PARTITION)**         | Same pool, `ProcessingOrder.PARTITION`                                                      | **per-partition** | `maxConcurrency=100`; capped at partition count (8)                                   |
+| **Reactor Kafka**                         | `Flux.parallel(N)` rails on a virtual-thread scheduler                                      | none              | `parallel(100)` to match Parallel Consumer's pool size                                |
+| **Atleon (PARALLEL)**                     | Alo `flatMap` on a virtual-thread-per-task scheduler                                        | none              | `Integer.MAX_VALUE` concurrency; 10,000-record in-flight limit (matches KPipe)        |
+| **Atleon (KEY_ORDERED)**                  | Alo `groupByWithAutoComplete` with groups on a virtual-thread scheduler                     | **per-key**       | `Integer.MAX_VALUE` group concurrency; serial within a key                            |
+| **Atleon (PARTITION)**                    | Alo `groupBy(ConsumerRecord::partition, Integer.MAX_VALUE)` with a virtual-thread scheduler | **per-partition** | Up to 8 partition workers; serial within a partition                                  |
+| **Raw `KafkaConsumer` + virtual threads** | `Executors.newVirtualThreadPerTaskExecutor()` driven from a platform-thread poll loop       | none              | Unbounded virtual threads                                                             |
 
-> **Confluent Parallel Consumer dependency note.** As of 2026-05, `confluentinc/parallel-consumer` is officially no
-> longer maintained ("Update README with maintenance notice", commit on `master` 2026-05-21) and points to
-> [`astubbs/parallel-consumer`](https://github.com/astubbs/parallel-consumer) as the active fork. That fork has set up
-> Maven Central publishing infrastructure (commit "feat(publish): Maven Central publishing", 2026-04-22) but **has not
-> yet released a stable artifact** — the source pom is `0.6.0.0-SNAPSHOT` and `io.github.astubbs.parallelconsumer`
-> returns zero results on Maven Central. The benchmarks therefore still depend on the deprecated
-> `io.confluent.parallelconsumer:parallel-consumer-core:0.5.3.3`. Swap when Stubbs publishes a release.
+> **Which Parallel Consumer.** The arms use [`astubbs/parallel-consumer`](https://github.com/astubbs/parallel-consumer)
+> 0.6.0.0, published as `bz.stub.parallelconsumer`. It is the maintained fork of `confluentinc/parallel-consumer`, which
+> is no longer maintained. Captures up to 2026-12-26 used Confluent's 0.5.3.3, and their arms are called `confluent`,
+> `confluentKey` and `confluentPartition`.
 
 Two axes worth attention. **Threading model**: Loom-based (KPipe `PARALLEL`/`KEY_ORDERED`, Atleon, Reactor, share, raw)
-vs platform-threaded (single-threaded, Confluent's three modes) — Loom absorbs blocking work; platform pools don't.
-**Ordering coordination**: light (UNORDERED, KEY across many keys) vs heavy (CPC PARTITION's per-partition locks); the
-gap between CPC KEY and CPC PARTITION makes this visible even though both have the same 100-worker pool. At
-`workMicros=0` the suite measures framework overhead; at `workMicros=1000` it measures blocking-work scheduling. Those
-two questions often have different winners.
+vs platform-threaded (single-threaded, Parallel Consumer's three modes) — Loom absorbs blocking work; platform pools
+don't. **Ordering coordination**: light (UNORDERED, KEY across many keys) vs heavy (CPC PARTITION's per-partition
+locks); the gap between Parallel Consumer's KEY and PARTITION modes makes this visible even though both have the same
+100-worker pool. At `workMicros=0` the suite measures framework overhead; at `workMicros=1000` it measures blocking-work
+scheduling. Those two questions often have different winners.
 
 Atleon's broker-backed partition arm sets `max.poll.records=50` and uses greatest-batch-lag polling. The parallel and
 key-ordered arms use the receiver defaults for these settings. Both grouped arms use the default `innerPublishOn`
@@ -75,7 +72,7 @@ interpreting runtime comparisons.
 | KPipe `PARALLEL` and `KEY_ORDERED`    | Track every record and commit the lowest-pending frontier through the default `KafkaOffsetManager`: every 30 seconds, on rebalance, and at shutdown                                                                                                                                                                                                                                                                                                                                                                            |
 | Atleon                                | Acknowledges every record (`receiveManual` with Alo acknowledgement); the receiver commits acknowledged offsets in offset order every 5 seconds                                                                                                                                                                                                                                                                                                                                                                                |
 | Reactor Kafka                         | Acknowledges every record through `ReceiverOffset.acknowledge()`, with `maxDeferredCommits` at its maximum: the receiver commits acknowledged offsets in order every 5 seconds and never stops polling to wait for a commit. Captures up to 2026-10-23 ran with it at 0, committing the latest acknowledged offset per partition, which is not a lowest-pending frontier. Later captures up to 2026-12-24 ran with it at 10,000, which made the arm wait for the 5 second commit at 0 and 100 µs, so those cells are not valid |
-| Confluent Parallel Consumer           | Tracks its own offsets and commits them with its default `PERIODIC_CONSUMER_ASYNCHRONOUS` mode every 5 seconds                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Parallel Consumer                     | Tracks its own offsets and commits them with its default `PERIODIC_CONSUMER_ASYNCHRONOUS` mode every 5 seconds                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Kafka Share Consumer                  | Acknowledges each batch implicitly on the next `poll()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Single-threaded `KafkaConsumer`       | `commitSync()` after each batch                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Raw `KafkaConsumer` + virtual threads | Never commits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -103,10 +100,11 @@ throughput metric, work fanned to virtual threads everywhere) and you read each 
   while staying at-least-once, not a handicap.
 - **KPipe `PARALLEL` vs Atleon `atleonParallel`** compares unordered virtual-thread processing with different receiver
   and dispatch implementations. Include the polling and in-flight settings when reporting the result.
-- **KPipe `KEY_ORDERED` vs Confluent PC KEY or Atleon `atleonKey`** compares per-key FIFO implementations: KPipe's
-  per-key virtual-thread queues, CPC's platform-thread pool with key gating, and Atleon's auto-completing Alo groups.
+- **KPipe `KEY_ORDERED` vs Parallel Consumer KEY or Atleon `atleonKey`** compares per-key FIFO implementations: KPipe's
+  per-key virtual-thread queues, Parallel Consumer's platform-thread pool with key gating, and Atleon's auto-completing
+  Alo groups.
 - **Compare matching ordering guarantees.** Use the unordered arms to measure unordered processing, the three
-  key-ordered arms for per-key processing, and `atleonPartition` versus `confluentPartition` for per-partition
+  key-ordered arms for per-key processing, and `atleonPartition` versus `parallelConsumerPartition` for per-partition
   processing. KPipe has no `PARTITION` mode. Comparing a grouped arm to an unordered arm also measures ordering cost.
 - **Single process, not scale-out.** Every arm is one consuming process. This deliberately does **not** test the share
   consumer's headline feature — members beyond partition count — which would need a multi-instance share group. That's a
@@ -135,9 +133,9 @@ including 2026-12-24 had it on, so compare a later capture with those with care.
 
 The `jmh` Gradle task sets the log level to `WARN` for every arm. Each invocation creates a Kafka client, and at `INFO`
 that client logs its whole configuration. What remains is one warning per KPipe invocation that reaches the in-flight
-limit, and an error with a stack trace on some closes of the Confluent arms, which is not measured. Captures up to and
-including run [51900493638](https://github.com/eschizoid/kpipe/actions/runs/51900493638) logged at `INFO`, and the
-number of lines written during the measurement differs per arm, so do not compare later captures with those.
+limit, and an error with a stack trace on some closes of the Parallel Consumer arms, which is not measured. Captures up
+to and including run [51900493638](https://github.com/eschizoid/kpipe/actions/runs/51900493638) logged at `INFO`, and
+the number of lines written during the measurement differs per arm, so do not compare later captures with those.
 
 Per-benchmark overrides:
 
@@ -201,7 +199,7 @@ One iteration, one warmup, one fork, only the KPipe arm. Useful for verifying th
 meaningless as a measurement. Note: `-Pjmh.includes` is a regex matched against the benchmark FQN — `@Param` values
 (like `workMicros`) are **not** part of the FQN and can't be filtered through this property, so the smoke run exercises
 all configured `workMicros` cells of the included arm. Swap `kpipe` for any other arm name (`share`, `kpipeKeyOrdered`,
-`singleThread`, `confluentKey`, etc.) to spot-check that one.
+`singleThread`, `parallelConsumerKey`, etc.) to spot-check that one.
 
 ### Running in GitHub CI (what fits, what doesn't)
 
@@ -212,16 +210,16 @@ same run rather than absolute records/s. Two things bound what's runnable:
 1. **`workMicros` is now overridable** via `-Pjmh.workMicros=<csv>` (wired to JMH `benchmarkParameters`). Empty = the
    benchmark's full `@Param` sweep (an overnight run); pass a subset for CI.
 2. **The serial arms don't fit a high-`workMicros` run.** `singleThread` is serial (25k records × 100ms ≈ 42 min /
-   iteration at `workMicros=100000`) and `confluentPartition` is capped at the partition count (8-way), so both blow
-   past GitHub's 6-hour job cap in the `10ms–100ms` regime. Exclude them and the parallel arms fit.
+   iteration at `workMicros=100000`) and `parallelConsumerPartition` is capped at the partition count (8-way), so both
+   blow past GitHub's 6-hour job cap in the `10ms–100ms` regime. Exclude them and the parallel arms fit.
 
 **One run per `workMicros` value, for example at 100µs:**
 
 ```bash
-# Leaves out singleThread, confluentPartition and atleonPartition. The `$` anchors keep `confluent` from also matching
-# `confluentPartition` (JMH includes are substring regexes over the FQN, method name last).
+# Leaves out singleThread, parallelConsumerPartition and atleonPartition. The `$` anchors keep `parallelConsumer` from also matching
+# `parallelConsumerPartition` (JMH includes are substring regexes over the FQN, method name last).
 gh workflow run benchmarks.yaml \
-  -f includes='ParallelProcessingBenchmark\.(kpipe$|kpipeKeyOrdered$|confluent$|confluentKey$|reactor$|atleonParallel$|atleonKey$|raw$|share$)' \
+  -f includes='ParallelProcessingBenchmark\.(kpipe$|kpipeKeyOrdered$|parallelConsumer$|parallelConsumerKey$|reactor$|atleonParallel$|atleonKey$|raw$|share$)' \
   -f warmup=15 -f iterations=5 -f fork=5 -f profilers=gc -f workMicros=100
 ```
 
@@ -268,9 +266,9 @@ One run on your own machine needs Docker and takes over half an hour with the de
   -Platency.seed=1
 ```
 
-A load is `records per second:microseconds of work:number of keys`. There is one more arm, `confluentUnordered`. The
-results go to `benchmarks/build/results/per-record-latency/results.json` (`-Platency.output=<path>` to change it), and
-`python3 benchmarks/graphs/summarize_latency.py <files>` puts 8 or more runs with different seeds together.
+A load is `records per second:microseconds of work:number of keys`. There is one more arm, `parallelConsumerUnordered`.
+The results go to `benchmarks/build/results/per-record-latency/results.json` (`-Platency.output=<path>` to change it),
+and `python3 benchmarks/graphs/summarize_latency.py <files>` puts 8 or more runs with different seeds together.
 
 How it works:
 
@@ -395,8 +393,8 @@ A few things to keep in mind whenever you quote a number from this suite:
 
 Re-publish the results file when **any** of these change:
 
-- A new runtime is added or an existing one is upgraded (Confluent PC version bump, Reactor Kafka version bump, Kafka
-  client version bump).
+- A new runtime is added or an existing one is upgraded (Parallel Consumer version bump, Reactor Kafka version bump,
+  Kafka client version bump).
 - KPipe's hot-path code changes (offset manager, pipeline builder, consumer thread loop).
 - The JMH config changes (different iteration count, different fork count).
 - The hardware changes.

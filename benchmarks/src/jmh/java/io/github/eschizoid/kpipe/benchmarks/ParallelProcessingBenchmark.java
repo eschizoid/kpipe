@@ -14,12 +14,12 @@ import org.openjdk.jmh.annotations.OutputTimeUnit;
 ///     default pattern most teams ship with; the floor that motivates the rest.
 ///   * **KPipe (PARALLEL)** — virtual-thread-per-record on Loom. Unordered.
 ///   * **KPipe (KEY_ORDERED)** — per-key serial queues on virtual threads. Rivals: `atleonKey`
-///     and `confluentKey`.
+///     and `parallelConsumerKey`.
 ///   * **Kafka Share Consumer (KIP-932)** — one share consumer + virtual-thread fan-out, the
 ///     controlled apples-to-apples rival of KPipe PARALLEL. Unordered.
-///   * **Confluent Parallel Consumer (UNORDERED)** — `ProcessingOrder.UNORDERED`.
-///   * **Confluent Parallel Consumer (KEY)** — `ProcessingOrder.KEY`, per-key FIFO.
-///   * **Confluent Parallel Consumer (PARTITION)** — `ProcessingOrder.PARTITION`.
+///   * **Parallel Consumer (UNORDERED)** — `ProcessingOrder.UNORDERED`.
+///   * **Parallel Consumer (KEY)** — `ProcessingOrder.KEY`, per-key FIFO.
+///   * **Parallel Consumer (PARTITION)** — `ProcessingOrder.PARTITION`.
 ///   * **Reactor Kafka** — `Flux<ReceiverRecord>` split into 100 rails on a virtual-thread
 ///     scheduler. Re-enabled after Reactor Kafka 1.3.25 (Nov 2025), the first
 ///     release to drop the deprecated `ConsumerRecord` ctor that was removed in
@@ -59,9 +59,11 @@ public class ParallelProcessingBenchmark {
 
   @Benchmark
   @OperationsPerInvocation(TARGET_MESSAGES)
-  public void confluent(final ParallelProcessingBenchmarkInfrastructure.ConfluentInvocationContext context) {
+  public void parallelConsumer(
+    final ParallelProcessingBenchmarkInfrastructure.ParallelConsumerInvocationContext context
+  ) {
     context.start();
-    ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("confluent", context.processedCount());
+    ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("parallel-consumer", context.processedCount());
   }
 
   @Benchmark
@@ -111,7 +113,8 @@ public class ParallelProcessingBenchmark {
     ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("share", context.processedCount());
   }
 
-  /// KPipe in KEY_ORDERED mode — per-key FIFO guarantee. Rivals: `atleonKey` and `confluentKey`.
+  /// KPipe in KEY_ORDERED mode — per-key FIFO guarantee. Rivals: `atleonKey` and
+  // `parallelConsumerKey`.
   /// Read the gap versus unordered arms as the cost of ordering, not a head-to-head loss against
   /// unordered runtime.
   @Benchmark
@@ -133,23 +136,28 @@ public class ParallelProcessingBenchmark {
     ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("single-thread", context.processedCount());
   }
 
-  /// Confluent Parallel Consumer, `ProcessingOrder.KEY` — per-key FIFO. The cross-library rival
+  /// Parallel Consumer, `ProcessingOrder.KEY` — per-key FIFO. The cross-library rival
   /// of `kpipeKeyOrdered` for the "what does key ordering cost?" question.
   @Benchmark
   @OperationsPerInvocation(TARGET_MESSAGES)
-  public void confluentKey(final ParallelProcessingBenchmarkInfrastructure.ConfluentKeyInvocationContext context) {
+  public void parallelConsumerKey(
+    final ParallelProcessingBenchmarkInfrastructure.ParallelConsumerKeyInvocationContext context
+  ) {
     context.start();
-    ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("confluent-key", context.processedCount());
+    ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("parallel-consumer-key", context.processedCount());
   }
 
-  /// Confluent Parallel Consumer, `ProcessingOrder.PARTITION` — strict per-partition ordering,
+  /// Parallel Consumer, `ProcessingOrder.PARTITION` — strict per-partition ordering,
   /// parallelism capped at the partition count (8 here).
   @Benchmark
   @OperationsPerInvocation(TARGET_MESSAGES)
-  public void confluentPartition(
-    final ParallelProcessingBenchmarkInfrastructure.ConfluentPartitionInvocationContext context
+  public void parallelConsumerPartition(
+    final ParallelProcessingBenchmarkInfrastructure.ParallelConsumerPartitionInvocationContext context
   ) {
     context.start();
-    ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("confluent-partition", context.processedCount());
+    ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages(
+      "parallel-consumer-partition",
+      context.processedCount()
+    );
   }
 }
