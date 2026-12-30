@@ -218,25 +218,30 @@ testImplementation("io.github.eschizoid:kpipe-test")
 
 ## Performance
 
-KPipe runs 4 to 7 times faster than Confluent Parallel Consumer. Atleon, the fastest alternative that keeps
-at-least-once, is level with KPipe `PARALLEL` when records carry no work and 18% faster at 100 µs and 1 ms. Its
-key-ordered mode is 17 to 18% faster than KPipe `KEY_ORDERED` with no work and at 1 ms, and level at 100 µs. KPipe
-allocates less memory per record than Atleon at every load. Thousands of records per second, all runtimes on the same
-machine:
+No library in this benchmark that keeps at-least-once is faster than KPipe `PARALLEL`, at any time per record. Atleon is
+the closest: KPipe is 28% faster when records carry no work, and with a wait per record the two are level or KPipe is up
+to 4% faster. `KEY_ORDERED` is the fastest per-key mode from 1 ms per record: it is 17% faster than Atleon at 1 ms, 37%
+at 10 ms, and 39% at 50 ms and 100 ms. The two are level at 100 µs, and Atleon is 12% faster with no work. KPipe runs
+6.5 to 7.6 times faster than Confluent Parallel Consumer with no work and at 100 µs. It allocates less memory per record
+than Atleon at every load. Thousands of records per second, by the time each record waits:
 
-| Runtime                                 | 0 µs work per record |   100 µs |     1 ms |
-| --------------------------------------- | -------------------: | -------: | -------: |
-| **KPipe `PARALLEL`**                    |             743 ± 59 | 502 ± 35 | 483 ± 30 |
-| Atleon parallel                         |             726 ± 22 | 593 ± 22 | 571 ± 21 |
-| **KPipe `KEY_ORDERED`**                 |             719 ± 47 | 514 ± 41 | 304 ± 12 |
-| Atleon key-ordered                      |             848 ± 31 | 573 ± 21 |  354 ± 7 |
-| Confluent Parallel Consumer             |              123 ± 3 |  113 ± 3 |   71 ± 1 |
-| Confluent Parallel Consumer key-ordered |              109 ± 3 |  102 ± 2 |   65 ± 1 |
-| Raw `KafkaConsumer` + virtual threads   |            992 ± 120 | 688 ± 47 | 661 ± 46 |
+| Runtime                                 |    no work |   100 µs |       1 ms |       10 ms |        50 ms |        100 ms |
+| --------------------------------------- | ---------: | -------: | ---------: | ----------: | -----------: | ------------: |
+| **KPipe `PARALLEL`**                    |   916 ± 27 | 738 ± 31 |   705 ± 28 |    519 ± 11 |      146 ± 1 |    78.1 ± 0.4 |
+| Atleon parallel                         |    713 ± 7 | 723 ± 12 |   691 ± 12 |     498 ± 7 |      144 ± 1 |    77.0 ± 0.4 |
+| Reactor Kafka                           |    775 ± 9 |  371 ± 4 | 87.3 ± 0.3 | 9.84 ± 0.01 | 1.99 ± 0.001 | 1.00 ± 0.0001 |
+| Confluent Parallel Consumer `UNORDERED` |    124 ± 2 |  113 ± 2 | 70.5 ± 0.6 | 9.78 ± 0.02 | 1.99 ± 0.001 | 1.00 ± 0.0004 |
+| Raw `KafkaConsumer` + virtual threads   | 1,170 ± 59 | 932 ± 50 |   893 ± 35 |    822 ± 43 |      342 ± 9 |       205 ± 2 |
+| **KPipe `KEY_ORDERED`**                 |   807 ± 29 | 705 ± 33 |   449 ± 11 |  76.3 ± 0.2 |  15.9 ± 0.05 |   8.00 ± 0.01 |
+| Atleon key-ordered                      |   906 ± 21 | 692 ± 18 |    384 ± 4 |  55.9 ± 0.1 |  11.5 ± 0.01 |  5.77 ± 0.005 |
+| Confluent Parallel Consumer `KEY`       |    106 ± 1 |  103 ± 2 | 63.6 ± 0.8 | 9.75 ± 0.02 | 1.99 ± 0.002 |  1.00 ± 0.002 |
 
-The raw loop runs faster and does not hold the guarantee: it has no backpressure and no offset tracking. KPipe
-`PARALLEL` runs at 0.73 to 0.75 of it. Reactor Kafka is in the
-[full capture](benchmarks/results/2026-12-24/2026-12-24-ci-parallel.md), where two of its three figures are not valid.
+"Level" means that the error ranges overlap. Each column is a run on its own machine, so compare the rows of a column.
+Confluent Parallel Consumer and Reactor Kafka are set to process up to 100 records at a time, and KPipe and Atleon up to
+10,000. That setting decides most of the gap from 1 ms. The benchmark also runs Atleon many more times than KPipe while
+it warms up, which the full capture explains. The raw loop runs faster and does not hold the guarantee: it has no
+backpressure and no offset tracking. The [full capture](benchmarks/results/2026-12-26/2026-12-26-ci-parallel.md) has the
+graph, the settings and the limits of these figures.
 
 At 500 records per second, `PARALLEL` adds 0.02 to 0.03 ms to the median time a record takes in the raw loop
 ([latency capture](benchmarks/results/2026-12-24/2026-12-24-ci-latency.md)).

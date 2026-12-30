@@ -1,9 +1,8 @@
 # Benchmark snapshot — 2026-12-24 CI parallel-processing capture
 
-`ParallelProcessingBenchmark` for the nine arms in the comparison graph, with five forks and JMH 1.37. This is the
-capture behind the comparison graph and the README figures. Every ratio below compares arms from the same run.
-
-![Throughput and allocation of each arm](../../graphs/parallel_processing_gc_comparison.svg)
+`ParallelProcessingBenchmark` for the nine arms in the comparison graph, with five forks and JMH 1.37. Every ratio below
+compares arms from the same run. The graph and the README figures come from the
+[2026-12-26 capture](../2026-12-26/2026-12-26-ci-parallel.md).
 
 ## What changed since the 2026-10-22 capture
 
