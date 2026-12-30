@@ -222,8 +222,9 @@ KPipe is the fastest Kafka consumer library with at-least-once delivery in our b
 library at every load we tested, from records that carry no work to records that wait 100 ms. In `PARALLEL` mode it is
 23% faster than Atleon, the next fastest library, when records carry no work, and level with it when they wait. In
 `KEY_ORDERED` mode it is 20% faster than Atleon at 1 ms per record and 37 to 39% faster from 10 ms. Up to 1 ms per
-record, it is also 5 to 8 times as fast as Parallel Consumer. KPipe allocates less memory per record than either of
-these two.
+record, it is also 6 to 8 times as fast as Parallel Consumer. In order per key with waits of 50 ms or more, the two are
+level on average: Parallel Consumer is faster in most runs and much slower in the others, and KPipe is steady. KPipe
+allocates less memory per record than Atleon or Parallel Consumer.
 
 The table shows thousands of records per second. Each record waits for the time in the column heading, as it would for a
 database or an HTTP call.
@@ -242,8 +243,9 @@ Each column was measured on its own machine, so compare the numbers within a col
 within the measurement error. Parallel Consumer is the maintained
 [community fork](https://github.com/astubbs/parallel-consumer) of Confluent's library. It and Reactor Kafka may process
 1,000 records at a time here, and KPipe and Atleon 10,000, which decides much of the gap in the unordered rows from 10
-ms. The [full results](benchmarks/results/2026-12-30/2026-12-30-ci-parallel.md) have the graph, the error ranges, the
-settings and a raw `KafkaConsumer` loop as the baseline.
+ms. Reactor Kafka is faster with no work when it is limited to 100, and still behind KPipe. The
+[full results](benchmarks/results/2026-12-30/2026-12-30-ci-parallel.md) have the graph, the error ranges, the settings
+and a raw `KafkaConsumer` loop as the baseline.
 
 The overhead per record is small as well. At 500 records per second, `PARALLEL` adds 0.02 to 0.03 ms to the median time
 a record takes in a raw `KafkaConsumer` loop
