@@ -592,7 +592,7 @@ class KeyOrderedDispatcherTest {
   void byteArrayKeyMutationAfterDispatchDoesNotCorruptQueue() throws InterruptedException {
     // Defensive-copy guarantee: if the caller retains and mutates the byte[] key after
     // dispatch, the dispatcher's internal map-key identity must NOT change (otherwise the
-    // map entry becomes unreachable and the queue leaks). normalizeKey clones the bytes
+    // map entry becomes unreachable and the queue leaks). ownedKey clones the bytes
     // before wrapping, so the wrapper holds a snapshot the caller can't alter.
     final var dispatcher = new KeyOrderedDispatcher(KeyOrderedDispatcher.DEFAULT_MAX_KEYS);
     final var keyContent = "user-A".getBytes();
@@ -994,8 +994,8 @@ class KeyOrderedDispatcherTest {
 
   @Test
   void workerExitsWhenQueueEmptiesAndNewRecordSpawnsFreshWorker() throws InterruptedException {
-    // The drain loop, on finding an empty queue, clears `workerActive=false` and exits. A
-    // subsequent dispatch for the same key must observe `workerActive=false` and spawn a NEW
+    // The drain loop, on finding an empty queue, clears `worker` and exits. A
+    // subsequent dispatch for the same key must find no `worker` and spawn a NEW
     // virtual thread to drain it — not silently enqueue against the now-dead worker (which
     // would leak the record forever). We verify the handshake by recording the worker thread
     // identity for each record and asserting the second batch ran on a different thread.
@@ -1016,7 +1016,7 @@ class KeyOrderedDispatcherTest {
     assertTrue(firstDone.await(2, TimeUnit.SECONDS), "first record must run");
 
     // Wait for the first worker to actually exit. The drain loop is fast but not instant —
-    // we need workerActive=false and the worker thread terminated before round 2.
+    // we need the queue to have no worker and the worker thread terminated before round 2.
     final var firstWorker = firstThread.getFirst();
     final var deadline = System.nanoTime() + Duration.ofSeconds(2).toNanos();
     while (firstWorker.isAlive() && System.nanoTime() < deadline) Thread.sleep(5);
