@@ -40,9 +40,11 @@ public class ParallelProcessingLatencyBenchmark {
 
   @Benchmark
   @OperationsPerInvocation(TARGET_MESSAGES)
-  public void confluent(final ParallelProcessingBenchmarkInfrastructure.ConfluentInvocationContext context) {
+  public void parallelConsumer(
+    final ParallelProcessingBenchmarkInfrastructure.ParallelConsumerInvocationContext context
+  ) {
     context.start();
-    ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("confluent", context.processedCount());
+    ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("parallel-consumer", context.processedCount());
   }
 
   @Benchmark
@@ -75,7 +77,7 @@ public class ParallelProcessingLatencyBenchmark {
     ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("atleon-key", context.processedCount());
   }
 
-  /// KPipe in KEY_ORDERED mode. Its per-key rivals are `atleonKey` and `confluentKey`.
+  /// KPipe in KEY_ORDERED mode. Its per-key rivals are `atleonKey` and `parallelConsumerKey`.
   @Benchmark
   @OperationsPerInvocation(TARGET_MESSAGES)
   public void kpipeKeyOrdered(
@@ -85,13 +87,15 @@ public class ParallelProcessingLatencyBenchmark {
     ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("kpipe-key-ordered", context.processedCount());
   }
 
-  /// Confluent Parallel Consumer with `ProcessingOrder.KEY`, the per-key rival of
+  /// Parallel Consumer with `ProcessingOrder.KEY`, the per-key rival of
   /// `kpipeKeyOrdered`.
   @Benchmark
   @OperationsPerInvocation(TARGET_MESSAGES)
-  public void confluentKey(final ParallelProcessingBenchmarkInfrastructure.ConfluentKeyInvocationContext context) {
+  public void parallelConsumerKey(
+    final ParallelProcessingBenchmarkInfrastructure.ParallelConsumerKeyInvocationContext context
+  ) {
     context.start();
-    ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("confluent-key", context.processedCount());
+    ParallelProcessingBenchmarkInfrastructure.awaitProcessedMessages("parallel-consumer-key", context.processedCount());
   }
 
   @Benchmark

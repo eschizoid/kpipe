@@ -5,16 +5,16 @@ Copy this file when publishing a fresh benchmark run. Fill in every section. If 
 
 ## Environment
 
-| Field                       | Value                                          |
-| --------------------------- | ---------------------------------------------- |
-| Date (UTC)                  | `YYYY-MM-DD HH:MM`                             |
-| Hardware                    | e.g., `Apple Silicon M2 Pro, 10 cores, 16 GB`  |
-| OS / Kernel                 | e.g., `macOS 14.5 (Darwin 24.6.0)`             |
-| JDK                         | `java -version` output                         |
-| Kafka                       | `4.3.0` (in-process via Apache Kafka test-kit) |
-| KPipe                       | `git rev-parse HEAD`                           |
-| Confluent Parallel Consumer | from `gradle/libs.versions.toml`               |
-| Reactor Kafka               | from `gradle/libs.versions.toml`               |
+| Field             | Value                                          |
+| ----------------- | ---------------------------------------------- |
+| Date (UTC)        | `YYYY-MM-DD HH:MM`                             |
+| Hardware          | e.g., `Apple Silicon M2 Pro, 10 cores, 16 GB`  |
+| OS / Kernel       | e.g., `macOS 14.5 (Darwin 24.6.0)`             |
+| JDK               | `java -version` output                         |
+| Kafka             | `4.3.0` (Testcontainers, `apache/kafka:4.3.0`) |
+| KPipe             | `git rev-parse HEAD`                           |
+| Parallel Consumer | from `gradle/libs.versions.toml`               |
+| Reactor Kafka     | from `gradle/libs.versions.toml`               |
 
 ## JMH configuration
 
@@ -31,7 +31,7 @@ Copy this file when publishing a fresh benchmark run. Fill in every section. If 
 ```bash
 # One run per workMicros value: 0, 100 and 1000.
 gh workflow run benchmarks.yaml \
-  -f includes='ParallelProcessingBenchmark\.(kpipe$|kpipeKeyOrdered$|confluent$|confluentKey$|reactor$|atleonParallel$|atleonKey$|raw$|share$)' \
+  -f includes='ParallelProcessingBenchmark\.(kpipe$|kpipeKeyOrdered$|parallelConsumer$|parallelConsumerKey$|reactor$|atleonParallel$|atleonKey$|raw$|share$)' \
   -f warmup=15 -f iterations=5 -f fork=5 -f profilers=gc -f workMicros=0
 ```
 
@@ -40,12 +40,12 @@ gh workflow run benchmarks.yaml \
 Records / second, higher is better. Each column is a separate CI run, so compare arms within a column. `workMicros` is
 per-record simulated work via `LockSupport.parkNanos`.
 
-| Runtime                     | workMicros=0 | workMicros=100 | workMicros=1000 |
-| --------------------------- | -----------: | -------------: | --------------: |
-| KPipe                       |    TBD ± TBD |      TBD ± TBD |       TBD ± TBD |
-| Confluent Parallel Consumer |    TBD ± TBD |      TBD ± TBD |       TBD ± TBD |
-| Reactor Kafka               |    TBD ± TBD |      TBD ± TBD |       TBD ± TBD |
-| Raw `KafkaConsumer` + VT    |    TBD ± TBD |      TBD ± TBD |       TBD ± TBD |
+| Runtime                  | workMicros=0 | workMicros=100 | workMicros=1000 |
+| ------------------------ | -----------: | -------------: | --------------: |
+| KPipe                    |    TBD ± TBD |      TBD ± TBD |       TBD ± TBD |
+| Parallel Consumer        |    TBD ± TBD |      TBD ± TBD |       TBD ± TBD |
+| Reactor Kafka            |    TBD ± TBD |      TBD ± TBD |       TBD ± TBD |
+| Raw `KafkaConsumer` + VT |    TBD ± TBD |      TBD ± TBD |       TBD ± TBD |
 
 ### Observations
 
@@ -57,12 +57,12 @@ per-record simulated work via `LockSupport.parkNanos`.
 
 Per-record time (ms), lower is better. Reported at `workMicros=100` (typical local enrichment).
 
-| Runtime                     | p50 | p95 | p99 |
-| --------------------------- | --: | --: | --: |
-| KPipe                       | TBD | TBD | TBD |
-| Confluent Parallel Consumer | TBD | TBD | TBD |
-| Reactor Kafka               | TBD | TBD | TBD |
-| Raw `KafkaConsumer` + VT    | TBD | TBD | TBD |
+| Runtime                  | p50 | p95 | p99 |
+| ------------------------ | --: | --: | --: |
+| KPipe                    | TBD | TBD | TBD |
+| Parallel Consumer        | TBD | TBD | TBD |
+| Reactor Kafka            | TBD | TBD | TBD |
+| Raw `KafkaConsumer` + VT | TBD | TBD | TBD |
 
 ### Observations
 
@@ -85,12 +85,12 @@ and draw the graph with `benchmarks/graphs/render_latency_graph.py`.
 
 `gc.alloc.rate.norm` (B / op, lower is better) at `workMicros=100`.
 
-| Runtime                     | B/op |
-| --------------------------- | ---: |
-| KPipe                       |  TBD |
-| Confluent Parallel Consumer |  TBD |
-| Reactor Kafka               |  TBD |
-| Raw `KafkaConsumer` + VT    |  TBD |
+| Runtime                  | B/op |
+| ------------------------ | ---: |
+| KPipe                    |  TBD |
+| Parallel Consumer        |  TBD |
+| Reactor Kafka            |  TBD |
+| Raw `KafkaConsumer` + VT |  TBD |
 
 ## Batch sink
 

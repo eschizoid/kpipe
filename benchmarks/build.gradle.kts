@@ -34,10 +34,10 @@ dependencies {
   implementation(libs.junitJupiterApi)
 }
 
-// Parallel Consumer 0.5.3.3, its latest release, processes no records on kafka-clients 4.4.0: it is assigned its
-// partitions, resets their offsets and then never hands a record to the user function, with nothing logged. Every
-// arm resolves kafka-clients 4.3.0 so the comparison runs on one client version that all of them support. Remove
-// the pin once a Parallel Consumer release works on the version the libraries build against.
+// Parallel Consumer 0.6.0.0, its latest release, processes no records on kafka-clients 4.4.0, because two classes it
+// uses moved to another package there (https://github.com/astubbs/parallel-consumer/issues/539). Every arm resolves
+// kafka-clients 4.3.0 so the comparison runs on one client version that all of them support. Remove the pin once a
+// Parallel Consumer release works on the version the libraries build against.
 //
 // Dependabot rewrites every "group:name:version" literal of a dependency it updates, and it updates kafka-clients
 // for the libraries, so the coordinate is spelled in parts. scripts/check-pins.sh fails a build that moves it.

@@ -58,19 +58,34 @@ settings = {(e["jdkVersion"], e["forks"], e["warmupIterations"], e["measurementI
 if len(settings) != 1:
     ap.error(f"the results need one JDK and one set of JMH settings, found (jdk, forks, warmup, iterations, time): {settings}")
 
+# Captures up to 2026-12-26 measured Confluent's Parallel Consumer and name its arms after it. Later ones measure the
+# maintained fork.
+CONFLUENT = {"confluent": "parallelConsumer", "confluentKey": "parallelConsumerKey"}
+
+
+def arm_of(e):
+    return e["benchmark"].rsplit(".", 1)[1]
+
+
+if {arm_of(e) for e in data} & CONFLUENT.keys() and {arm_of(e) for e in data} & set(CONFLUENT.values()):
+    ap.error("the results mix Confluent's Parallel Consumer with the maintained fork, so they cannot share one graph")
+PC = "Confluent PC" if any(arm_of(e) in CONFLUENT for e in data) else "Parallel Consumer"
+LIMIT = "100" if PC == "Confluent PC" else "1,000"
+PC_LONG = "Confluent Parallel Consumer" if PC == "Confluent PC" else PC
+
 ARMS = {  # arm -> (label, css class, color)
     "raw": ("Raw KafkaConsumer + VT", "raw", "#14b8a6"),
     "kpipe": ("KPipe PARALLEL", "kpipe", "#22c55e"),
     "atleonParallel": ("Atleon parallel", "atleon", "#f59e0b"),
-    "confluent": ("Confluent PC (UNORDERED)", "confluent", "#3b82f6"),
+    "parallelConsumer": (f"{PC} (UNORDERED)", "pc", "#3b82f6"),
     "reactor": ("Reactor Kafka", "reactor", "#8b5cf6"),
     "share": ("Kafka Share Consumer", "share", "#64748b"),
     "kpipeKeyOrdered": ("KPipe KEY_ORDERED", "kpipe", "#22c55e"),
     "atleonKey": ("Atleon key-ordered", "atleon", "#f59e0b"),
-    "confluentKey": ("Confluent PC (KEY)", "confluent", "#3b82f6"),
+    "parallelConsumerKey": (f"{PC} (KEY)", "pc", "#3b82f6"),
 }
-UNORDERED = ["raw", "kpipe", "atleonParallel", "confluent", "reactor", "share"]
-PER_KEY = ["kpipeKeyOrdered", "atleonKey", "confluentKey"]
+UNORDERED = ["raw", "kpipe", "atleonParallel", "parallelConsumer", "reactor", "share"]
+PER_KEY = ["kpipeKeyOrdered", "atleonKey", "parallelConsumerKey"]
 WORK = sorted(file_of)
 WORK_NOTE = {0: "library overhead only", 100: "local enrichment", 1000: "a fast cache or database", 10_000: "a database query",
              50_000: "an HTTP call", 100_000: "a slow HTTP call"}
@@ -100,7 +115,7 @@ def million_records(e, metrics):
 
 res = {}
 for e in data:
-    arm = e["benchmark"].rsplit(".", 1)[1]
+    arm = CONFLUENT.get(arm_of(e), arm_of(e))
     w = int(e["params"]["workMicros"])
     pm = e["primaryMetric"]
     # JMH 1.37 dropped the leading "·" from profiler metric names; read captures from either version.
@@ -202,7 +217,7 @@ def hbar_panel(x0, y0, w, h, title, sub, key, arms):
         v = res[(a, 0)][key] or 0
         y = y0 + 54 + i * rh
         text(bx - 8, y + rh / 2 + 4, ARMS[a][0].replace("Raw KafkaConsumer + VT", "Raw + VT")
-             .replace("Confluent PC ", "Confl. ").replace("Kafka Share Consumer", "Share"), "small", "end")
+             .replace("Confluent PC ", "Confl. ").replace("Parallel Consumer ", "PC ").replace("Kafka Share Consumer", "Share"), "small", "end")
         bl = bmax * v / top
         S(f'<rect x="{bx}" y="{y + 3:.1f}" width="{max(bl, 1):.1f}" height="{rh - 6:.1f}" rx="2" fill="{ARMS[a][2]}"/>')
         text(bx + bl + 6, y + rh / 2 + 4, f"{v:,.0f}", "value")
@@ -212,7 +227,7 @@ ranges = [(name, works) for name, works in RANGES if works]
 PANELS_END = 82 + sum(50 + (h + 16) * len(ranges) for h in (330, 300))
 H = PANELS_END + 456
 S(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" '
-  'aria-label="KPipe vs Atleon vs Confluent Parallel Consumer vs Reactor Kafka vs Kafka Share Consumer vs raw '
+  f'aria-label="KPipe vs Atleon vs {PC_LONG} vs Reactor Kafka vs Kafka Share Consumer vs raw '
   'KafkaConsumer plus virtual threads: parallel-consumer throughput by ordering guarantee, allocation, and GC">')
 S("""<defs><style>
 .bg { fill: #ffffff; } .panel { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1; }
@@ -266,7 +281,7 @@ notes = [
     f"  KPipe PARALLEL ÷ Atleon parallel {per_work('kpipe', 'atleonParallel')}",
     f"  KPipe KEY_ORDERED ÷ Atleon key-ordered {per_work('kpipeKeyOrdered', 'atleonKey')}",
     f"  KPipe PARALLEL ÷ raw {per_work('kpipe', 'raw')}",
-    "• Confluent PC and Reactor Kafka are set to process up to 100 records at once, KPipe and Atleon up to 10,000. With "
+    f"• {PC} and Reactor Kafka are set to process up to {LIMIT} records at once, KPipe and Atleon up to 10,000. With "
     "longer work, that setting decides most of the gap.",
     "• Each time per record is a run on its own machine when the captures are separate, so compare bars within a group.",
     "• Collections include those during the setup and teardown of each run, which take most of the time of some arms.",

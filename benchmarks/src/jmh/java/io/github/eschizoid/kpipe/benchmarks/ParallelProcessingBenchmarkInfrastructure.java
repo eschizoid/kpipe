@@ -1,13 +1,13 @@
 package io.github.eschizoid.kpipe.benchmarks;
 
+import bz.stub.parallelconsumer.ParallelConsumerOptions;
+import bz.stub.parallelconsumer.ParallelStreamProcessor;
 import io.atleon.core.AcknowledgementQueueMode;
 import io.atleon.core.AloFlux;
 import io.atleon.kafka.KafkaReceiver;
 import io.atleon.kafka.KafkaReceiverOptions;
 import io.atleon.kafka.KafkaReceiverRecord;
 import io.atleon.kafka.PollStrategyFactory;
-import io.confluent.parallelconsumer.ParallelConsumerOptions;
-import io.confluent.parallelconsumer.ParallelStreamProcessor;
 import io.github.eschizoid.kpipe.consumer.BackpressureController;
 import io.github.eschizoid.kpipe.consumer.KPipeConsumer;
 import io.github.eschizoid.kpipe.consumer.ProcessingMode;
@@ -66,7 +66,7 @@ import reactor.kafka.receiver.internals.ConsumerFactory;
 ///
 ///   * KPipe PARALLEL (virtual-thread-per-record) and KEY_ORDERED (per-key serial queues)
 ///   * Kafka Share Consumer (KIP-932) — single consumer + virtual-thread fan-out
-///   * Confluent Parallel Consumer (`ProcessingOrder.UNORDERED`, configurable max concurrency)
+///   * Parallel Consumer (`ProcessingOrder.UNORDERED`, configurable max concurrency)
 ///   * Atleon (Alo processing in partition, parallel, and key-ordered modes)
 ///   * Reactor Kafka (`Flux<ReceiverRecord>` rails on a virtual-thread scheduler)
 ///   * Raw `KafkaConsumer` + `newVirtualThreadPerTaskExecutor` (the hand-rolled baseline)
@@ -94,14 +94,14 @@ public final class ParallelProcessingBenchmarkInfrastructure {
   static final int TOPIC_PARTITIONS = 8;
 
   /// Distinct record keys seeded into the topic (`key = i % KEY_CARDINALITY`). Only the
-  /// KEY_ORDERED arm reads keys — the unordered arms (PARALLEL, Confluent, Reactor, raw, share)
-  /// ignore them, so the same seeded data drives every runtime. 1,000 keys over TARGET_MESSAGES
-  /// gives ~25 records/key: enough per-key queue depth for ordering to actually constrain
-  /// scheduling, while staying well under the dispatcher's 10,000-key cap (no eviction).
+  /// KEY_ORDERED arm reads keys — the unordered arms (PARALLEL, Parallel Consumer, Reactor,
+  /// raw, share) ignore them, so the same seeded data drives every runtime. 1,000 keys over
+  /// TARGET_MESSAGES gives ~25 records/key: enough per-key queue depth for ordering to actually
+  /// constrain scheduling, while staying well under the dispatcher's 10,000-key cap (no eviction).
   static final int KEY_CARDINALITY = 1_000;
 
-  /// Confluent Parallel Consumer max concurrency (number of worker threads it spins up).
-  static final int CONFLUENT_MAX_CONCURRENCY = 100;
+  /// Parallel Consumer max concurrency (number of worker threads it spins up).
+  static final int PARALLEL_CONSUMER_MAX_CONCURRENCY = 1_000;
 
   /// Safety timeout for per-invocation completion checks. Generous so a single slow first poll
   /// on container startup doesn't kill an iteration. Steady-state iterations finish well under
@@ -332,9 +332,9 @@ public final class ParallelProcessingBenchmarkInfrastructure {
 
   /// KPipe in KEY_ORDERED mode: same single consumer + virtual threads as the PARALLEL arm, but
   /// records are dispatched to per-key serial queues so processing within a key is strictly
-  /// ordered. Compare this arm with Confluent KEY and Atleon `atleonKey` for the same per-key
-  /// guarantee. Comparing it with the unordered arms measures the cost of ordering as well as
-  /// implementation differences; partition-ordered arms provide a different guarantee.
+  /// ordered. Compare this arm with Parallel Consumer KEY and Atleon `atleonKey` for the same
+  /// per-key guarantee. Comparing it with the unordered arms measures the cost of ordering as
+  /// well as implementation differences; partition-ordered arms provide a different guarantee.
   @State(Scope.Thread)
   public static class KpipeKeyOrderedInvocationContext {
 
@@ -376,7 +376,7 @@ public final class ParallelProcessingBenchmarkInfrastructure {
   }
 
   @State(Scope.Thread)
-  public static class ConfluentInvocationContext {
+  public static class ParallelConsumerInvocationContext {
 
     private AtomicInteger processedCount;
     private KafkaConsumer<byte[], byte[]> kafkaConsumer;
@@ -387,12 +387,12 @@ public final class ParallelProcessingBenchmarkInfrastructure {
     public void setup(final KafkaContext kafkaContext, final WorkloadParams params) {
       processedCount = new AtomicInteger(0);
       workMicros = params.workMicros;
-      final var props = kafkaContext.consumerProps("confluent-group");
+      final var props = kafkaContext.consumerProps("parallel-consumer-group");
       kafkaConsumer = new KafkaConsumer<>(props);
       processor = ParallelStreamProcessor.createEosStreamProcessor(
         ParallelConsumerOptions.<byte[], byte[]>builder()
           .ordering(ParallelConsumerOptions.ProcessingOrder.UNORDERED)
-          .maxConcurrency(CONFLUENT_MAX_CONCURRENCY)
+          .maxConcurrency(PARALLEL_CONSUMER_MAX_CONCURRENCY)
           .ignoreReflectiveAccessExceptionsForAutoCommitDisabledCheck(true)
           .consumer(kafkaConsumer)
           .build()
@@ -418,12 +418,12 @@ public final class ParallelProcessingBenchmarkInfrastructure {
     }
   }
 
-  /// Confluent Parallel Consumer with `ProcessingOrder.KEY` — at most one in-flight record per
+  /// Parallel Consumer with `ProcessingOrder.KEY` — at most one in-flight record per
   /// record key, but different keys process concurrently up to `maxConcurrency`. The cross-library
   /// counterpart to KPipe KEY_ORDERED for the "what does per-key ordering cost?" question. Same
-  /// 100-worker platform-thread pool as the UNORDERED arm; only the ordering changes.
+  /// platform-thread pool as the UNORDERED arm; only the ordering changes.
   @State(Scope.Thread)
-  public static class ConfluentKeyInvocationContext {
+  public static class ParallelConsumerKeyInvocationContext {
 
     private AtomicInteger processedCount;
     private KafkaConsumer<byte[], byte[]> kafkaConsumer;
@@ -434,12 +434,12 @@ public final class ParallelProcessingBenchmarkInfrastructure {
     public void setup(final KafkaContext kafkaContext, final WorkloadParams params) {
       processedCount = new AtomicInteger(0);
       workMicros = params.workMicros;
-      final var props = kafkaContext.consumerProps("confluent-key-group");
+      final var props = kafkaContext.consumerProps("parallel-consumer-key-group");
       kafkaConsumer = new KafkaConsumer<>(props);
       processor = ParallelStreamProcessor.createEosStreamProcessor(
         ParallelConsumerOptions.<byte[], byte[]>builder()
           .ordering(ParallelConsumerOptions.ProcessingOrder.KEY)
-          .maxConcurrency(CONFLUENT_MAX_CONCURRENCY)
+          .maxConcurrency(PARALLEL_CONSUMER_MAX_CONCURRENCY)
           .ignoreReflectiveAccessExceptionsForAutoCommitDisabledCheck(true)
           .consumer(kafkaConsumer)
           .build()
@@ -465,11 +465,11 @@ public final class ParallelProcessingBenchmarkInfrastructure {
     }
   }
 
-  /// Confluent Parallel Consumer with `ProcessingOrder.PARTITION` — at most one in-flight record
+  /// Parallel Consumer with `ProcessingOrder.PARTITION` — at most one in-flight record
   /// per partition; parallelism is capped at the partition count (8 here). Strict per-partition
-  /// offset ordering, the strongest ordering CPC offers.
+  /// offset ordering, the strongest ordering Parallel Consumer offers.
   @State(Scope.Thread)
-  public static class ConfluentPartitionInvocationContext {
+  public static class ParallelConsumerPartitionInvocationContext {
 
     private AtomicInteger processedCount;
     private KafkaConsumer<byte[], byte[]> kafkaConsumer;
@@ -480,12 +480,12 @@ public final class ParallelProcessingBenchmarkInfrastructure {
     public void setup(final KafkaContext kafkaContext, final WorkloadParams params) {
       processedCount = new AtomicInteger(0);
       workMicros = params.workMicros;
-      final var props = kafkaContext.consumerProps("confluent-partition-group");
+      final var props = kafkaContext.consumerProps("parallel-consumer-partition-group");
       kafkaConsumer = new KafkaConsumer<>(props);
       processor = ParallelStreamProcessor.createEosStreamProcessor(
         ParallelConsumerOptions.<byte[], byte[]>builder()
           .ordering(ParallelConsumerOptions.ProcessingOrder.PARTITION)
-          .maxConcurrency(CONFLUENT_MAX_CONCURRENCY)
+          .maxConcurrency(PARALLEL_CONSUMER_MAX_CONCURRENCY)
           .ignoreReflectiveAccessExceptionsForAutoCommitDisabledCheck(true)
           .consumer(kafkaConsumer)
           .build()
@@ -512,7 +512,7 @@ public final class ParallelProcessingBenchmarkInfrastructure {
   }
 
   /// Reactor Kafka runtime. `KafkaReceiver.receive()` produces a `Flux<ReceiverRecord>` split into
-  /// [#CONFLUENT_MAX_CONCURRENCY] rails, the same bound as Confluent Parallel Consumer, and the
+  /// [#PARALLEL_CONSUMER_MAX_CONCURRENCY] rails, the same bound as Parallel Consumer, and the
   /// rails run on a virtual-thread scheduler like the Atleon arms. The per-record work blocks, so
   /// it must not run on Reactor's `parallel` scheduler: that scheduler has one thread per CPU,
   /// which would cap concurrency at the CPU count however many rails there are.
@@ -548,7 +548,7 @@ public final class ParallelProcessingBenchmarkInfrastructure {
     void start() {
       subscription = receiver
         .receive()
-        .parallel(CONFLUENT_MAX_CONCURRENCY)
+        .parallel(PARALLEL_CONSUMER_MAX_CONCURRENCY)
         .runOn(scheduler)
         .doOnNext(record -> {
           simulateWork(workMicros);
