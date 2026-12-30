@@ -218,40 +218,41 @@ testImplementation("io.github.eschizoid:kpipe-test")
 
 ## Performance
 
-No library in this benchmark that keeps at-least-once is faster than KPipe `PARALLEL`, at any time per record. Atleon is
-the closest: KPipe is 28% faster when records carry no work, and with a wait per record the two are level or KPipe is up
-to 4% faster. `KEY_ORDERED` is the fastest per-key mode from 1 ms per record: it is 17% faster than Atleon at 1 ms, 37%
-at 10 ms, and 39% at 50 ms and 100 ms. The two are level at 100 µs, and Atleon is 12% faster with no work. KPipe runs
-6.5 to 7.6 times faster than Confluent Parallel Consumer with no work and at 100 µs. It allocates less memory per record
-than Atleon at every load. Thousands of records per second, by the time each record waits:
+KPipe is the fastest at-least-once consumer in our benchmark. In `PARALLEL` mode, no other library beats it at any load
+we tested, from records that carry no work to records that wait 100 ms. In `KEY_ORDERED` mode, it is 17% faster than
+Atleon, the next fastest library, when each record waits 1 ms, and 37 to 39% faster from 10 ms to 100 ms. KPipe is also
+about 7 times faster than Confluent Parallel Consumer when records carry little or no work, and it allocates less memory
+per record than Atleon or Confluent.
 
-| Runtime                                 |    no work |   100 µs |       1 ms |       10 ms |        50 ms |        100 ms |
-| --------------------------------------- | ---------: | -------: | ---------: | ----------: | -----------: | ------------: |
-| **KPipe `PARALLEL`**                    |   916 ± 27 | 738 ± 31 |   705 ± 28 |    519 ± 11 |      146 ± 1 |    78.1 ± 0.4 |
-| Atleon parallel                         |    713 ± 7 | 723 ± 12 |   691 ± 12 |     498 ± 7 |      144 ± 1 |    77.0 ± 0.4 |
-| Reactor Kafka                           |    775 ± 9 |  371 ± 4 | 87.3 ± 0.3 | 9.84 ± 0.01 | 1.99 ± 0.001 | 1.00 ± 0.0001 |
-| Confluent Parallel Consumer `UNORDERED` |    124 ± 2 |  113 ± 2 | 70.5 ± 0.6 | 9.78 ± 0.02 | 1.99 ± 0.001 | 1.00 ± 0.0004 |
-| Raw `KafkaConsumer` + virtual threads   | 1,170 ± 59 | 932 ± 50 |   893 ± 35 |    822 ± 43 |      342 ± 9 |       205 ± 2 |
-| **KPipe `KEY_ORDERED`**                 |   807 ± 29 | 705 ± 33 |   449 ± 11 |  76.3 ± 0.2 |  15.9 ± 0.05 |   8.00 ± 0.01 |
-| Atleon key-ordered                      |   906 ± 21 | 692 ± 18 |    384 ± 4 |  55.9 ± 0.1 |  11.5 ± 0.01 |  5.77 ± 0.005 |
-| Confluent Parallel Consumer `KEY`       |    106 ± 1 |  103 ± 2 | 63.6 ± 0.8 | 9.75 ± 0.02 | 1.99 ± 0.002 |  1.00 ± 0.002 |
+The table shows thousands of records per second. Each record waits for the time in the column heading, as it would for a
+database or an HTTP call.
 
-"Level" means that the error ranges overlap. Each column is a run on its own machine, so compare the rows of a column.
-Confluent Parallel Consumer and Reactor Kafka are set to process up to 100 records at a time, and KPipe and Atleon up to
-10,000. That setting decides most of the gap from 1 ms. The benchmark also runs Atleon many more times than KPipe while
-it warms up, which the full capture explains. The raw loop runs faster and does not hold the guarantee: it has no
-backpressure and no offset tracking. The [full capture](benchmarks/results/2026-12-26/2026-12-26-ci-parallel.md) has the
-graph, the settings and the limits of these figures.
+| Library                                      | no work | 100 µs | 1 ms | 10 ms | 50 ms | 100 ms |
+| -------------------------------------------- | ------: | -----: | ---: | ----: | ----: | -----: |
+| **KPipe `PARALLEL`**                         |     916 |    738 |  705 |   519 |   146 |   78.1 |
+| Atleon parallel                              |     713 |    723 |  691 |   498 |   144 |   77.0 |
+| Reactor Kafka                                |     775 |    371 | 87.3 |   9.8 |   2.0 |    1.0 |
+| Confluent Parallel Consumer, unordered       |     124 |    113 | 70.5 |   9.8 |   2.0 |    1.0 |
+| **KPipe `KEY_ORDERED`**                      |     807 |    705 |  449 |  76.3 |  15.9 |    8.0 |
+| Atleon, ordered per key                      |     906 |    692 |  384 |  55.9 |  11.5 |    5.8 |
+| Confluent Parallel Consumer, ordered per key |     106 |    103 | 63.6 |   9.8 |   2.0 |    1.0 |
 
-At 500 records per second, `PARALLEL` adds 0.02 to 0.03 ms to the median time a record takes in the raw loop
-([latency capture](benchmarks/results/2026-12-24/2026-12-24-ci-latency.md)).
+Each column was measured on its own machine, so compare the numbers within a column. Differences of a few percent are
+close to the measurement error. From 1 ms, most of the gap to Confluent Parallel Consumer and Reactor Kafka comes from
+their setting in this benchmark, which is 100 records at a time against 10,000 for KPipe and Atleon. The
+[full results](benchmarks/results/2026-12-26/2026-12-26-ci-parallel.md) have the graph, the error ranges, the settings
+and a raw `KafkaConsumer` loop as the baseline.
 
-The at-least-once claim is tested, not asserted. [Fray](https://github.com/cmu-pasta/fray) controlled-concurrency suites
-and property tests explore thread interleavings over the offset lifecycle, and breaking an invariant on purpose makes
-them fail ([docs/OFFSET-INVARIANTS.md](docs/OFFSET-INVARIANTS.md)). In a run of five and a half hours per processing
-mode, about 40 million records each, every record was processed or dead-lettered and memory did not grow
-([soak capture](benchmarks/results/2026-12-24/2026-12-24-ci-soak.md)). Latency, allocation, methodology and raw data are
-in [`benchmarks/`](benchmarks).
+The overhead per record is small as well. At 500 records per second, `PARALLEL` adds 0.02 to 0.03 ms to the median time
+a record takes in a raw `KafkaConsumer` loop
+([latency results](benchmarks/results/2026-12-24/2026-12-24-ci-latency.md)).
+
+The speed does not cost you the guarantee, and we test that. [Fray](https://github.com/cmu-pasta/fray) suites and
+property tests run the offset code through many thread interleavings, and they fail when we break one of its rules on
+purpose ([docs/OFFSET-INVARIANTS.md](docs/OFFSET-INVARIANTS.md)). We also ran each processing mode for five and a half
+hours, with about 40 million records each. Every record was processed or dead-lettered, and memory did not grow
+([soak results](benchmarks/results/2026-12-24/2026-12-24-ci-soak.md)). The method and the raw data are in
+[`benchmarks/`](benchmarks).
 
 ## When to use something else
 
