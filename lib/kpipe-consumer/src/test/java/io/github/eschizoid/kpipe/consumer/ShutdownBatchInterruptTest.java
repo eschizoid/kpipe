@@ -170,6 +170,84 @@ class ShutdownBatchInterruptTest {
     assertEquals(4L, commits.get(PARTITION).offset(), "the failed batch is logged and committed past, as with no DLQ");
   }
 
+  /// On the consumer group protocol the client waits for its own thread to resume a partition, so
+  /// an interrupt can end that wait. The consumer then stops as it does when a poll is interrupted:
+  /// the sink gets the buffered records on a thread that can still block, and they are committed.
+  @Test
+  void anInterruptWhileResumingStillDeliversTheBufferedRecords() throws InterruptedException {
+    final var commits = new ConcurrentHashMap<TopicPartition, OffsetAndMetadata>();
+    final var mockConsumer = new MockConsumer<byte[], byte[]>("earliest") {
+      @Override
+      public synchronized void resume(final Collection<TopicPartition> partitions) {
+        throw new InterruptException(new InterruptedException());
+      }
+
+      @Override
+      public synchronized void commitSync(
+        final Map<TopicPartition, OffsetAndMetadata> offsets,
+        final Duration timeout
+      ) {
+        super.commitSync(offsets, timeout);
+        commits.putAll(offsets);
+      }
+
+      @Override
+      public synchronized void subscribe(final Collection<String> topics) {}
+
+      @Override
+      public synchronized void subscribe(final Collection<String> topics, final ConsumerRebalanceListener callback) {}
+    };
+    mockConsumer.assign(List.of(PARTITION));
+    mockConsumer.updateBeginningOffsets(Map.of(PARTITION, 0L));
+    for (int i = 0; i < 3; i++) {
+      mockConsumer.addRecord(new ConsumerRecord<>(TOPIC, 0, i, ("k" + i).getBytes(UTF_8), "v".getBytes(UTF_8)));
+    }
+
+    final var enqueued = new AtomicInteger();
+    final var delivered = new AtomicInteger();
+    final BatchSink<byte[]> sink = BatchSink.ofVoid(batch -> {
+      try {
+        Thread.sleep(1);
+      } catch (final InterruptedException e) {
+        throw new IllegalStateException("write aborted at shutdown", e);
+      }
+      delivered.addAndGet(batch.size());
+    });
+    final var properties = new Properties();
+    properties.put("bootstrap.servers", "localhost:9092");
+    properties.put("group.id", "batch-resume-group");
+    properties.put("group.protocol", "consumer");
+    final var consumer = KPipeConsumer.builder()
+      .withProperties(properties)
+      .withProcessingMode(ProcessingMode.SEQUENTIAL)
+      .withBatchPipeline(
+        TOPIC,
+        TestPipelines.sideEffect(value -> {
+          enqueued.incrementAndGet();
+          return value;
+        }),
+        sink,
+        new BatchPolicy(100, Duration.ofMinutes(1))
+      )
+      .withPollTimeout(Duration.ofMillis(10))
+      .withConsumer(() -> mockConsumer)
+      .build();
+
+    try {
+      consumer.start();
+      TestAwaits.pollUntil(() -> enqueued.get() == 3, Duration.ofSeconds(10), "every record is buffered");
+      consumer.pause();
+      TestAwaits.pollUntil(() -> !mockConsumer.paused().isEmpty(), Duration.ofSeconds(10), "the partition is paused");
+      consumer.resume();
+      assertTrue(consumer.awaitShutdown(Duration.ofSeconds(10)), "the interrupt stops the consumer");
+    } finally {
+      consumer.close();
+    }
+
+    assertEquals(3, delivered.get());
+    assertEquals(3L, commits.get(PARTITION).offset());
+  }
+
   /// Teardown carries on when the offset manager's close throws; the consumer still closes.
   @Test
   void closeCompletesWhenTheOffsetManagerThrowsOnClose() {
