@@ -714,6 +714,9 @@ public class KPipeConsumer implements AutoCloseable {
             sampleLag();
             if (records != null && !records.isEmpty()) processRecords(records);
           }
+        } catch (final InterruptException e) {
+          // From a pause, a resume or a seek, which can wait for the client's network thread.
+          stopOnInterrupt();
         } catch (final Exception e) {
           if (isRunning()) LOGGER.log(Level.WARNING, "Error in consumer thread", e);
         } finally {
@@ -1326,11 +1329,7 @@ public class KPipeConsumer implements AutoCloseable {
     rest.forEachRemaining(record ->
       firstByPartition.putIfAbsent(new TopicPartition(record.topic(), record.partition()), record)
     );
-    try {
-      firstByPartition.forEach(this::seekTo);
-    } catch (final InterruptException e) {
-      stopOnInterrupt();
-    }
+    firstByPartition.forEach(this::seekTo);
   }
 
   private void seekTo(final TopicPartition partition, final ConsumerRecord<byte[], byte[]> record) {
