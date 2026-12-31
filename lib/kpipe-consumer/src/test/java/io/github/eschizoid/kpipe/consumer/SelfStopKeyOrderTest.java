@@ -20,8 +20,8 @@ import org.apache.kafka.common.errors.FencedInstanceIdException;
 import org.junit.jupiter.api.Test;
 
 /// A consumer can stop without a call to `close()`, for example after a poll error it cannot
-// recover
-/// from. A record that is interrupted while it stops holds back the later records of its key.
+/// recover from. A record that is interrupted while it stops holds back the later records of its
+/// key.
 class SelfStopKeyOrderTest {
 
   private static final String TOPIC = "orders";
