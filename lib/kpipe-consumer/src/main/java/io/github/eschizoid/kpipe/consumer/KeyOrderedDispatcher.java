@@ -484,10 +484,10 @@ final class KeyOrderedDispatcher implements Dispatcher {
 
   @Override
   public void signalShutdown() {
-    // Non-blocking. Set by KPipeConsumer.close() BEFORE awaitDispatchIdle so a consumer
-    // thread stuck in reserveCapacity's saturation stall-loop can escape promptly and let
-    // the drain wait + thread.join make progress. Workers already inside task.run() are not
-    // interrupted — they finish naturally or get abandoned at JVM exit (VTs are daemon).
+    // Non-blocking. Set before the consumer is CLOSING, and so before awaitDispatchIdle. A
+    // consumer thread stuck in reserveCapacity's saturation stall-loop can then escape promptly
+    // and let the drain wait + thread.join make progress. Workers already inside task.run() are
+    // not interrupted: they finish naturally or get abandoned at JVM exit (VTs are daemon).
     closed = true;
   }
 

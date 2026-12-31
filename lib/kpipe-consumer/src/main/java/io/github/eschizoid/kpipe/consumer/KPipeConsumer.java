@@ -987,8 +987,13 @@ public class KPipeConsumer implements AutoCloseable {
   /// Atomically transitions from RUNNING to CLOSING. Uses a single-read CAS to avoid the
   /// double-CAS window.
   ///
+  /// The dispatcher is told first. A record that is interrupted once the state is CLOSING stays
+  /// unmarked, and its worker holds back the later records of its key only when it knows that the
+  /// consumer is closing.
+  ///
   /// @return true if the transition succeeded, false if the state was not active
   private boolean transitionToClosing() {
+    dispatcher.signalShutdown();
     return tryTransitionToClosing(state);
   }
 
@@ -1021,7 +1026,7 @@ public class KPipeConsumer implements AutoCloseable {
   /// 1. **Never-started fast path.** CREATED → CLOSED via [#closeNeverStarted]: release every
   ///    constructor-created resource, close the Kafka consumer directly, count down the latch.
   /// 2. **Normal shutdown.** Transition to CLOSING, then [#initiateShutdown] (signal the offset
-  ///    manager, stop the metrics log thread, queue Close, signal dispatcher, drain in-flight),
+  ///    manager, stop the metrics log thread, queue Close, drain in-flight),
   ///    then [#waitForConsumerThreadToJoin] (wakeup + unpark + join). If the thread joined cleanly,
   ///    [#finalizeAfterThreadJoined] runs the (idempotent) release + state=CLOSED + countDown as
   ///    a safety net — the consumer thread's own finally has already done the work in the common
@@ -1102,15 +1107,14 @@ public class KPipeConsumer implements AutoCloseable {
   /// No pause command needed: CLOSING already halts the poll loop ([#isRunning] is false), and
   /// the subsequent `wakeup`/`unpark` in [#waitForConsumerThreadToJoin] breaks any in-progress
   /// poll. The Close command exists for logging + symmetry; the actual halt signal is the state
-  /// transition done by [#transitionToClosing]. The dispatcher signal is a no-op for
-  /// SEQUENTIAL/PARALLEL; KEY_ORDERED uses it to break out of its saturation yield-loop so the
-  /// consumer thread can drop its pending count and let `close()` proceed promptly instead of
-  /// spinning past `threadTerminationTimeout`.
+  /// transition done by [#transitionToClosing], which also signals the dispatcher. That signal is a
+  /// no-op for SEQUENTIAL/PARALLEL; KEY_ORDERED uses it to break out of its saturation yield-loop,
+  /// so the consumer thread can drop its pending count and let `close()` proceed promptly instead
+  /// of spinning past `threadTerminationTimeout`.
   private void initiateShutdown() {
     signalOffsetManager();
     stopMetricsLogThread();
     commandQueue.offer(new ConsumerCommand.Close());
-    dispatcher.signalShutdown();
     if (waitForMessagesTimeout.toMillis() > 0 && dispatcher.drainableCount() > 0) {
       LOGGER.log(Level.INFO, "Waiting for {0} dispatched records to complete", dispatcher.drainableCount());
       awaitDispatchIdle(waitForMessagesTimeout);
