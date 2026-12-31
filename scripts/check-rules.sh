@@ -25,7 +25,7 @@ rules = [
            r"|\.getMethods?\(|\.getConstructors?\(|\bClass\.forName\(|\bMethodHandles\b",
      "no reflection in tests; add a package-private test seam"),
     (everywhere, r"\bprintStackTrace\b", "log the exception instead of printing its stack trace"),
-    (everywhere, r"@Deprecated\b", "delete an old API and move its callers; nothing is deprecated before 2.0"),
+    (everywhere, r"@Deprecated\b", "delete an old API and move its callers instead of deprecating it"),
 ]
 # Comments and literals, longest forms first, so a quote in a comment or a // in a string is not
 # mistaken for the start of the other.

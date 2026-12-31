@@ -63,15 +63,18 @@ public final class ReadmeQuickstart {
     props.put("enable.auto.commit", "false"); // KPipe manages offset commits itself
     props.put("auto.offset.reset", "earliest");
 
-    try (final var handle = KPipe.json("orders", props)
+    try (
+      final var handle = KPipe.json("orders", props)
         .pipe(order -> {
           order.put("processedAt", System.currentTimeMillis());
           return order;
         })
         .filter(order -> order.get("customerId") != null)
+        .withShutdownHook(true) // closes the consumer on Ctrl+C or SIGTERM
         .toConsole()
-        .start()) {
-      handle.awaitShutdown(); // blocks until close() or a JVM shutdown signal
+        .start()
+    ) {
+      handle.awaitShutdown();
     }
   }
 }
@@ -79,7 +82,7 @@ public final class ReadmeQuickstart {
 
 `start()` returns at once with a `Handle`, and the consumer runs on its own thread. Closing the handle shuts down
 gracefully: it drains in-flight records for up to 5 seconds, flushes batch buffers and commits. `awaitShutdown()` keeps
-the process alive until then. KPipe installs no JVM shutdown hook unless you ask for one.
+the process alive until then. KPipe installs a JVM shutdown hook only when you ask for one, as this example does.
 
 ## Installation
 
@@ -90,8 +93,7 @@ implementation("io.github.eschizoid:kpipe-format-json")   // or -avro / -protobu
 ```
 
 `kpipe-api` brings the consumer, producer, core and tracing modules with it, and its only external runtime dependency is
-`kafka-clients`. Maven snippets, the module catalog and JPMS guidance are in [docs/MODULES.md](docs/MODULES.md). Minor
-releases may remove public API through 1.x; [docs/VERSIONING.md](docs/VERSIONING.md) explains what is covered.
+`kafka-clients`. Maven snippets, the module catalog and JPMS guidance are in [docs/MODULES.md](docs/MODULES.md).
 
 ## What happens to each record
 
@@ -296,7 +298,6 @@ make your side effects idempotent: at-least-once means your sink may see a recor
 | [docs/MODULES.md](docs/MODULES.md)                     | Module catalog, BOM usage, JPMS                                                                                                                                                             |
 | [docs/ESCAPE-HATCHES.md](docs/ESCAPE-HATCHES.md)       | The explicit builder API: custom offset managers, seams                                                                                                                                     |
 | [docs/OFFSET-INVARIANTS.md](docs/OFFSET-INVARIANTS.md) | The machine-checked offset invariants                                                                                                                                                       |
-| [docs/VERSIONING.md](docs/VERSIONING.md)               | What breaks in a minor, what counts as public API, and when the rule changes                                                                                                                |
 | [docs/adr/](docs/adr)                                  | Architecture decision records — why the concurrency tooling is what it is                                                                                                                   |
 | [benchmarks/](benchmarks)                              | Methodology, raw results, dated capture snapshots                                                                                                                                           |
 | [examples/](examples)                                  | Runnable apps per format, a full demo with observability stack (`./scripts/run-demo.sh`), and offset stores in Postgres and DynamoDB, with multi-region failover (`examples/offset-stores`) |
