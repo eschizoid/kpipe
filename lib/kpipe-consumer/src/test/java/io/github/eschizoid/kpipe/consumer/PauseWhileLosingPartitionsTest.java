@@ -47,6 +47,8 @@ class PauseWhileLosingPartitionsTest {
       TestAwaits.pollUntil(() -> kafka.paused().equals(Set.of(KEPT, LOST)), WAIT, "both partitions are paused");
       kafka.loseOnResume.set(true);
       consumer.resume();
+      // The mock drops the records it holds when the assignment changes.
+      TestAwaits.pollUntil(() -> kafka.assignment().equals(Set.of(KEPT)), WAIT, "the partition is lost");
       assertStillConsumes(kafka, consumer);
     }
   }
