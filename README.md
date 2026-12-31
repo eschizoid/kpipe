@@ -246,7 +246,7 @@ Each column was measured on its own machine, so compare the numbers within a col
 within the measurement error. Parallel Consumer is the maintained
 [community fork](https://github.com/astubbs/parallel-consumer) of Confluent's library. It and Reactor Kafka may process
 1,000 records at a time here, and KPipe and Atleon 10,000, which decides much of the gap in the unordered rows from 10
-ms. Reactor Kafka is faster with no work when it is limited to 100, and still behind KPipe. The
+ms. In an earlier capture Reactor Kafka was faster with no work when limited to 100, and still behind KPipe. The
 [full results](benchmarks/results/2026-12-31/2026-12-31-ci-parallel.md) have the graph, the error ranges, the settings
 and a raw `KafkaConsumer` loop as the baseline.
 

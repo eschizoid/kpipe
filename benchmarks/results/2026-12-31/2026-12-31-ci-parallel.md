@@ -85,8 +85,9 @@ at 1 ms and 37 to 39% faster from 10 ms.
 KPipe `KEY_ORDERED` is 6.4 to 7.9 times as fast as Parallel Consumer `KEY` up to 1 ms, and 1.3 times at 10 ms. At 50 ms
 and 100 ms the two are level on average, but they behave differently. Parallel Consumer ran faster than KPipe in most
 measured iterations, at up to 17,700 records per second at 50 ms and 9,400 at 100 ms. In the others it fell to as little
-as 10,700 and 4,500. KPipe stayed between 15,800 and 16,000, and between 7,900 and 8,100. With 1,000 keys and one record
-at a time per key, no library can process more than 20,000 records per second at 50 ms and 10,000 at 100 ms.
+as 10,700 and 4,500. At 50 ms each of its five forks was also faster than each of KPipe's. KPipe stayed between 15,800
+and 16,000, and between 7,900 and 8,100. With 1,000 keys and one record at a time per key, no library can process more
+than 20,000 records per second at 50 ms and 10,000 at 100 ms.
 
 The raw loop does not hold the at-least-once guarantee. It has no backpressure and no offset tracking. It holds all
 25,000 records at once, so its lead grows with the wait.
