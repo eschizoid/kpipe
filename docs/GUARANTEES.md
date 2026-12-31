@@ -104,7 +104,8 @@ Three distinct things, often conflated:
     equality is byte-equality of the Kafka key; all `null`-keyed records serialize through one queue. The dispatcher
     tracks up to `withKeyOrderedMaxKeys` distinct keys (default 10,000); at the cap, idle queues are evicted, and if
     every tracked key still has work queued, dispatch stalls the consumer thread until one drains (implicit
-    backpressure, with a WARNING once per saturation episode).
+    backpressure, with a WARNING once per saturation episode). A record that shutdown skips or interrupts is redelivered
+    after a restart, and no later record of its key runs before that.
 - **Commit order** is the frontier rule above. It is a durability property, not an execution-ordering property.
 
 So for "Authorize must apply before Capture for the same account": key the _producer_ by account id (so both land on one

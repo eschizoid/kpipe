@@ -61,7 +61,8 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 /// should be empty and workers exited. This `close()` performs a defensive short wait for
 /// any straggler, then interrupts remaining workers and returns; records still in flight
 /// after that are abandoned to the JVM (mirrors the `virtualThreadExecutor` shutdown
-/// behavior in PARALLEL mode).
+/// behavior in PARALLEL mode). Records queued behind an interrupted one are dropped, so they do
+/// not run before it is redelivered.
 final class KeyOrderedDispatcher implements Dispatcher {
 
   private static final Logger LOGGER = System.getLogger(KeyOrderedDispatcher.class.getName());
@@ -90,10 +91,10 @@ final class KeyOrderedDispatcher implements Dispatcher {
   /// `KPipeConsumerBuilder.withKeyOrderedMaxKeys(int)`.
   private final AtomicBoolean stallWarningEmitted = new AtomicBoolean(false);
 
-  /// One-shot flag for the shutdown-abandon WARN in [#dispatch] so a close() landing on a
-  /// saturated consumer logs the first abandoned record (with coordinates) instead of either
-  /// silence or one line per abandoned record in the tail of the poll batch.
-  private final AtomicBoolean abandonWarningEmitted = new AtomicBoolean(false);
+  /// Set once a record is abandoned at shutdown. [#dispatch] refuses every record after that one:
+  /// the abandoned record is redelivered after a restart, and a later record of its key that ran
+  /// now would have run before it.
+  private final AtomicBoolean abandoning = new AtomicBoolean(false);
 
   /// Counts dead-tombstone retries in [#dispatch] — the cold path where a dispatcher's queue
   /// reference was evicted between lookup and monitor entry. Package-private so stress tests
@@ -148,7 +149,9 @@ final class KeyOrderedDispatcher implements Dispatcher {
     // (their offsets are already tracked by KPipeConsumer.processRecords, and a skipped record
     // is never marked). The `closed` flag is checked ONLY inside the
     // saturation stall-loop in reserveCapacity, so a normally-arriving dispatch always
-    // enqueues its task and lets the worker drain it.
+    // enqueues its task and lets the worker drain it. Once one record had to be abandoned
+    // there, no later one may run.
+    if (abandoning.get()) return;
     final var key = lookupKey(record.key());
     pending.incrementAndGet();
 
@@ -166,12 +169,11 @@ final class KeyOrderedDispatcher implements Dispatcher {
           // Roll back the pending increment so drainableCount() doesn't get stuck; the record
           // stays tracked-but-unmarked, so it is redelivered on restart.
           pending.decrementAndGet();
-          if (abandonWarningEmitted.compareAndSet(false, true)) {
+          if (abandoning.compareAndSet(false, true)) {
             LOGGER.log(
               Level.WARNING,
               "Abandoning dispatch during shutdown (cap saturated, close() signalled): {0}. " +
-                "This and any further abandoned records in the batch stay uncommitted and will be " +
-                "redelivered on restart. Further abandons are not logged individually.",
+                "This record and the rest of the batch stay uncommitted and will be redelivered on restart.",
               RecordProcessor.position(record)
             );
           }
@@ -378,10 +380,18 @@ final class KeyOrderedDispatcher implements Dispatcher {
   /// the same monitor section as the failed poll, so an enqueue that lands while the worker
   /// is deciding either is seen by this worker's next poll or finds no `worker`
   /// and starts a fresh worker — a task can never be stranded.
+  ///
+  /// A worker that [#close()] interrupted drops the rest of its queue. The interrupted record is
+  /// not marked, so it is redelivered after a restart, and the records behind it must not run
+  /// before it.
   private void drain(final KeyQueue queue) {
     while (true) {
       QueuedTask task;
       synchronized (queue) {
+        if (closed && Thread.currentThread().isInterrupted()) {
+          pending.addAndGet(-queue.tasks.size());
+          queue.tasks.clear();
+        }
         task = queue.tasks.pollFirst();
         if (task == null) {
           queue.worker = null;
@@ -474,10 +484,10 @@ final class KeyOrderedDispatcher implements Dispatcher {
 
   @Override
   public void signalShutdown() {
-    // Non-blocking. Set by KPipeConsumer.close() BEFORE awaitDispatchIdle so a consumer
-    // thread stuck in reserveCapacity's saturation stall-loop can escape promptly and let
-    // the drain wait + thread.join make progress. Workers already inside task.run() are not
-    // interrupted — they finish naturally or get abandoned at JVM exit (VTs are daemon).
+    // Non-blocking. Set before the consumer is CLOSING, and so before awaitDispatchIdle. A
+    // consumer thread stuck in reserveCapacity's saturation stall-loop can then escape promptly
+    // and let the drain wait + thread.join make progress. Workers already inside task.run() are
+    // not interrupted: they finish naturally or get abandoned at JVM exit (VTs are daemon).
     closed = true;
   }
 

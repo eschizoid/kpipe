@@ -65,11 +65,11 @@ sealed interface Dispatcher
     return List.of();
   }
 
-  /// Non-blocking shutdown signal. Called by [KPipeConsumer#close] BEFORE
-  /// `awaitDispatchIdle` and `thread.join` so the consumer thread can escape any in-flight
-  /// stall (e.g. [KeyOrderedDispatcher]'s saturation stall loop) and let drain + join proceed
-  /// promptly. Implementations that have no such stall override default to a no-op.
-  /// Idempotent — `close()` may also call this internally as a safety net.
+  /// Non-blocking shutdown signal. Called just before the consumer is `CLOSING`, whether it is
+  /// closed or stops by itself. The consumer thread can then escape any in-flight stall, such as
+  /// [KeyOrderedDispatcher]'s saturation stall loop, and let the drain and the join proceed
+  /// promptly. Implementations that have no such stall keep this default, which does nothing.
+  /// Idempotent: `close()` may also call this internally as a safety net.
   default void signalShutdown() {}
 
   /// Signals shutdown. Implementations should drain or terminate their work and release

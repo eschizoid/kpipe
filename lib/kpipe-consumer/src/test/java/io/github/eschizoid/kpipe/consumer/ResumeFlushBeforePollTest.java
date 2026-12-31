@@ -114,7 +114,7 @@ class ResumeFlushBeforePollTest {
   /// A `Close` offered from outside is almost always drained by the flush at the top of the loop,
   /// where the existing check already catches it. The queue below hands the `Close` to the *second*
   /// drain instead — the one after the backpressure tick — which is the only site with no check of
-  /// its own. `withCommandQueue` is public, so nothing here reaches into the consumer.
+  /// its own.
   ///
   /// The wait is on `awaitShutdown`, not on the state flag. `isRunning()` goes false the moment the
   /// command is applied, several steps before the poll it guards, so a test resuming there reads

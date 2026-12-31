@@ -351,14 +351,9 @@ public final class KPipeConsumerBuilder {
     return this;
   }
 
-  /// Sets the command queue of the next consumer this builder builds.
-  ///
-  /// Every consumer gets a queue of its own, so most users do not need to call this method. It is
-  /// a test seam for observing or injecting [ConsumerCommand]s.
-  ///
-  /// @param commandQueue the queue to use for consumer commands
-  /// @return this KPipeConsumerBuilder instance for method chaining
-  public KPipeConsumerBuilder withCommandQueue(final Queue<ConsumerCommand> commandQueue) {
+  /// Test seam: sets the command queue of the next consumer this builder builds, to observe or
+  /// inject [ConsumerCommand]s. Call it before [#getCommitExecutor].
+  KPipeConsumerBuilder withCommandQueue(final Queue<ConsumerCommand> commandQueue) {
     this.commandQueue = Objects.requireNonNull(commandQueue, "Command queue cannot be null");
     return this;
   }
@@ -371,8 +366,8 @@ public final class KPipeConsumerBuilder {
   ///
   /// Call it inside an [#withOffsetManagerProvider] lambda, which runs once per consumer, so an
   /// externally constructed [KafkaOffsetManager] commits through its own consumer's thread. An
-  /// executor taken before `build()` serves the next consumer only, and keeps the queue that was
-  /// set when it was taken.
+  /// executor taken before `build()` serves the next consumer this builder builds, and only that
+  /// one.
   ///
   /// ```java
   /// builder.withOffsetManagerProvider(consumer ->
@@ -692,16 +687,17 @@ public final class KPipeConsumerBuilder {
     }
     // The constructor reads the topics to subscribe to and the command queue from these fields.
     // Neither may carry over: the union would count as topics the caller set, and two consumers
-    // on one queue would run each other's commits and closes.
+    // on one queue would run each other's commits and closes. A build that fails keeps its queue,
+    // because an executor the caller already took enqueues there.
     final var configuredTopics = topics;
     topics = union;
     try {
       final var consumer = new KPipeConsumer(this);
       builtWithOffsetManager = offsetManager;
+      commandQueue = new ConcurrentLinkedQueue<>();
       return consumer;
     } finally {
       topics = configuredTopics;
-      commandQueue = new ConcurrentLinkedQueue<>();
     }
   }
 

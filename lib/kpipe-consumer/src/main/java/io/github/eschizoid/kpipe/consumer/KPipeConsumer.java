@@ -486,8 +486,9 @@ public class KPipeConsumer implements AutoCloseable {
   /// dispatcher + offset manager down while in-flight workers are still finishing. We keep
   /// pumping the command queue (so any pending `CommitOffsets` triggered by the scheduler land on
   /// the still-open Kafka consumer) and wait for the dispatcher's pending work to settle, bounded
-  /// by `waitForMessagesTimeout`. Finishing workers mark their offsets directly on the
-  /// thread-safe `OffsetManager`, so those don't need the command queue. A final
+  /// by `waitForMessagesTimeout`. An interrupt ends the wait, because an interrupted thread does
+  /// not park and would spin. Finishing workers mark their offsets directly on the thread-safe
+  /// `OffsetManager`, so those don't need the command queue. A final
   /// `processCommands()` flushes anything the last workers enqueued. Only the consumer thread may
   /// touch the Kafka consumer, so this must run here, not on the close() thread. Waits on
   /// `dispatcher.drainableCount()`; buffered batch records are flushed by each
@@ -495,7 +496,9 @@ public class KPipeConsumer implements AutoCloseable {
   private void drainInFlightBeforeTeardown() {
     if (waitForMessagesTimeout.toMillis() > 0) {
       final var deadline = System.nanoTime() + waitForMessagesTimeout.toNanos();
-      while (dispatcher.drainableCount() > 0 && System.nanoTime() < deadline) {
+      while (
+        dispatcher.drainableCount() > 0 && System.nanoTime() < deadline && !Thread.currentThread().isInterrupted()
+      ) {
         processCommands();
         LockSupport.parkNanos(Duration.ofMillis(5).toNanos());
       }
@@ -690,7 +693,7 @@ public class KPipeConsumer implements AutoCloseable {
             // partitions assigned inside the poll below. An open circuit breaker, or one
             // that waits for a probe, has nothing to fetch either and pauses them too.
             final var awaitingProbe = healthController.awaitingProbe();
-            final var paused = awaitingProbe || healthController.breakerOpen() || isPaused();
+            final var paused = awaitingProbe || healthController.holdsFetching();
             if (paused) {
               // `Thread.interrupted()` clears the flag, so it stays on this path
               // alone: running it every iteration would consume an interrupt only
@@ -770,7 +773,7 @@ public class KPipeConsumer implements AutoCloseable {
   /// inside `poll`, the one thread allowed to touch the Kafka consumer.
   ///
   /// @param delegate the configured listener, or null when there is none
-  /// @param paused   whether a pause source holds a pause now
+  /// @param paused   whether nothing may be fetched now
   /// @param kafka    the Kafka consumer whose new partitions are paused
   /// @return a listener that runs `delegate` first, then pauses new partitions while paused
   static ConsumerRebalanceListener pausingOnAssign(
@@ -984,8 +987,13 @@ public class KPipeConsumer implements AutoCloseable {
   /// Atomically transitions from RUNNING to CLOSING. Uses a single-read CAS to avoid the
   /// double-CAS window.
   ///
+  /// The dispatcher is told first. A record that is interrupted once the state is CLOSING stays
+  /// unmarked, and its worker holds back the later records of its key only when it knows that the
+  /// consumer is closing.
+  ///
   /// @return true if the transition succeeded, false if the state was not active
   private boolean transitionToClosing() {
+    dispatcher.signalShutdown();
     return tryTransitionToClosing(state);
   }
 
@@ -1018,7 +1026,7 @@ public class KPipeConsumer implements AutoCloseable {
   /// 1. **Never-started fast path.** CREATED → CLOSED via [#closeNeverStarted]: release every
   ///    constructor-created resource, close the Kafka consumer directly, count down the latch.
   /// 2. **Normal shutdown.** Transition to CLOSING, then [#initiateShutdown] (signal the offset
-  ///    manager, stop the metrics log thread, queue Close, signal dispatcher, drain in-flight),
+  ///    manager, stop the metrics log thread, queue Close, drain in-flight),
   ///    then [#waitForConsumerThreadToJoin] (wakeup + unpark + join). If the thread joined cleanly,
   ///    [#finalizeAfterThreadJoined] runs the (idempotent) release + state=CLOSED + countDown as
   ///    a safety net — the consumer thread's own finally has already done the work in the common
@@ -1099,15 +1107,14 @@ public class KPipeConsumer implements AutoCloseable {
   /// No pause command needed: CLOSING already halts the poll loop ([#isRunning] is false), and
   /// the subsequent `wakeup`/`unpark` in [#waitForConsumerThreadToJoin] breaks any in-progress
   /// poll. The Close command exists for logging + symmetry; the actual halt signal is the state
-  /// transition done by [#transitionToClosing]. The dispatcher signal is a no-op for
-  /// SEQUENTIAL/PARALLEL; KEY_ORDERED uses it to break out of its saturation yield-loop so the
-  /// consumer thread can drop its pending count and let `close()` proceed promptly instead of
-  /// spinning past `threadTerminationTimeout`.
+  /// transition done by [#transitionToClosing], which also signals the dispatcher. That signal is a
+  /// no-op for SEQUENTIAL/PARALLEL; KEY_ORDERED uses it to break out of its saturation yield-loop,
+  /// so the consumer thread can drop its pending count and let `close()` proceed promptly instead
+  /// of spinning past `threadTerminationTimeout`.
   private void initiateShutdown() {
     signalOffsetManager();
     stopMetricsLogThread();
     commandQueue.offer(new ConsumerCommand.Close());
-    dispatcher.signalShutdown();
     if (waitForMessagesTimeout.toMillis() > 0 && dispatcher.drainableCount() > 0) {
       LOGGER.log(Level.INFO, "Waiting for {0} dispatched records to complete", dispatcher.drainableCount());
       awaitDispatchIdle(waitForMessagesTimeout);
@@ -1403,8 +1410,8 @@ public class KPipeConsumer implements AutoCloseable {
   /// Not for a paused consumer: the first poll does not wait, so with nothing to fetch the poll
   /// loop would never block.
   ///
-  /// The skipped partitions are resumed before this returns, except when a pause was requested
-  /// meanwhile: the poll loop then pauses the rest on its next pass.
+  /// The skipped partitions are resumed before this returns, except when a pause was requested or
+  /// the circuit breaker opened meanwhile: the poll loop then pauses the rest on its next pass.
   ///
   /// @return the records fetched, or `null` when a poll was woken or failed
   private ConsumerRecords<byte[], byte[]> pollEvenly() {
@@ -1412,7 +1419,7 @@ public class KPipeConsumer implements AutoCloseable {
     if (ahead.isEmpty()) return pollRecords(pollTimeout);
     kafkaConsumer.pause(ahead);
     final var records = pollRecords(Duration.ZERO);
-    if (isPaused()) return records;
+    if (healthController.holdsFetching()) return records;
     kafkaConsumer.resume(kafkaConsumer.paused());
     return records == null || !records.isEmpty() ? records : pollRecords(pollTimeout);
   }
@@ -1672,7 +1679,7 @@ public class KPipeConsumer implements AutoCloseable {
   }
 
   private void subscribe() {
-    kafkaConsumer.subscribe(topics, pausingOnAssign(rebalanceListener, this::isPaused, kafkaConsumer));
+    kafkaConsumer.subscribe(topics, pausingOnAssign(rebalanceListener, healthController::holdsFetching, kafkaConsumer));
   }
 
   /// The number configured under `key`, or `fallback` when it is not set. A value that is not a

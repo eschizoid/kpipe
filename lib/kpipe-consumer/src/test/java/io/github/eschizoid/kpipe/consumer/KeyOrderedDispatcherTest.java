@@ -802,6 +802,66 @@ class KeyOrderedDispatcherTest {
     dispatcher.close();
   }
 
+  /// The abandoned record is delivered again after a restart. If a later record of its key ran
+  /// now, it would have run before the abandoned one.
+  @Test
+  void noRecordRunsAfterOneIsAbandonedAtShutdown() throws InterruptedException {
+    final var dispatcher = new KeyOrderedDispatcher(1);
+    final var started = new CountDownLatch(1);
+    final var release = new CountDownLatch(1);
+    dispatcher.dispatch(
+      recordWithKey("busy", 0),
+      () -> {
+        started.countDown();
+        awaitOrKeepInterrupt(release);
+      },
+      () -> {}
+    );
+    assertTrue(started.await(2, TimeUnit.SECONDS));
+    final var ran = new CopyOnWriteArrayList<Integer>();
+
+    dispatcher.signalShutdown();
+    dispatcher.dispatch(recordWithKey("k", 1), () -> ran.add(1), () -> {});
+    release.countDown();
+    TestAwaits.pollUntil(() -> dispatcher.drainableCount() == 0, Duration.ofSeconds(5), "the busy key is done");
+    dispatcher.dispatch(recordWithKey("k", 2), () -> ran.add(2), () -> {});
+    dispatcher.close();
+
+    assertEquals(List.of(), ran);
+  }
+
+  /// An interrupted record is not marked, so it is delivered again after a restart, as above.
+  @Test
+  void closeDropsTheRecordsQueuedBehindAnInterruptedOne() throws InterruptedException {
+    final var dispatcher = new KeyOrderedDispatcher(KeyOrderedDispatcher.DEFAULT_MAX_KEYS);
+    final var started = new CountDownLatch(1);
+    final var ran = new CopyOnWriteArrayList<Integer>();
+    dispatcher.dispatch(
+      recordWithKey("k", 0),
+      () -> {
+        started.countDown();
+        awaitOrKeepInterrupt(new CountDownLatch(1));
+      },
+      () -> {}
+    );
+    dispatcher.dispatch(recordWithKey("k", 1), () -> ran.add(1), () -> {});
+    dispatcher.dispatch(recordWithKey("k", 2), () -> ran.add(2), () -> {});
+    assertTrue(started.await(2, TimeUnit.SECONDS));
+
+    dispatcher.close();
+    TestAwaits.pollUntil(() -> dispatcher.drainableCount() == 0, Duration.ofSeconds(5), "nothing is left in flight");
+
+    assertEquals(List.of(), ran);
+  }
+
+  private static void awaitOrKeepInterrupt(final CountDownLatch latch) {
+    try {
+      latch.await();
+    } catch (final InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
   @Test
   void topKeyQueueDepthsReturnsByteArrayCopyNotInternalBuffer() throws InterruptedException {
     // Diagnostic snapshot must return a defensive byte[] copy for byte[]-keyed queues so a

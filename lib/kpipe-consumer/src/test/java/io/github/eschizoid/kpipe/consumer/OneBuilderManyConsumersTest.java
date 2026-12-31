@@ -2,6 +2,7 @@ package io.github.eschizoid.kpipe.consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.eschizoid.kpipe.sink.BatchPolicy;
@@ -76,6 +77,26 @@ class OneBuilderManyConsumersTest {
       assertTrue(committed.get(WAIT.toSeconds(), TimeUnit.SECONDS));
       assertEquals(7L, kafkas.get(0).committed(Set.of(PARTITION)).get(PARTITION).offset());
       assertTrue(kafkas.get(1).committed(Set.of(PARTITION)).isEmpty());
+    }
+  }
+
+  @Test
+  void anExecutorTakenBeforeAFailedBuildServesTheNextConsumer() throws Exception {
+    final var kafkas = new ArrayList<CountingConsumer>();
+    final var builder = builder(kafkas).withTopic(TOPIC).withPipeline(TestPipelines.identity());
+    final var executor = builder.getCommitExecutor();
+    builder.withOffsetManagerProvider(_ -> {
+      throw new IllegalStateException("the store is down");
+    });
+    assertThrows(IllegalStateException.class, builder::build);
+
+    builder.withOffsetManagerProvider(kafka -> KafkaOffsetManager.builder(kafka).withCommitExecutor(executor).build());
+    try (final var consumer = builder.build()) {
+      consumer.start();
+      final var committed = executor.commit(() -> Map.of(PARTITION, new OffsetAndMetadata(7)));
+
+      assertTrue(committed.get(WAIT.toSeconds(), TimeUnit.SECONDS));
+      assertEquals(7L, kafkas.getLast().committed(Set.of(PARTITION)).get(PARTITION).offset());
     }
   }
 
