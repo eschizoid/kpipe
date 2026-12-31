@@ -327,7 +327,8 @@ A bench number without context is unverifiable. Each entry in `results/` should 
 2. **Hardware** — CPU model, core count, RAM. (Apple Silicon M2 Pro 10c/16GB, AWS m7i.4xlarge, GitHub Actions Linux
    runner spec, etc.)
 3. **OS + kernel** — affects scheduler behaviour, especially for Loom.
-4. **JDK build** — `java -version`. Loom semantics changed across 21 → 25.
+4. **JDK build** — `java -version`. Loom semantics changed across 21 → 25. The CI captures from 2026-12-24 to 2026-12-30
+   ran on GraalVM, and later ones run on Temurin.
 5. **JMH config** — iterations / warmup / forks / profilers actually used.
 6. **Benchmark scope** — which classes and which `@Param` cells.
 7. **Result file** — the raw `results.json` or `results.text` from the run, committed alongside the summary.

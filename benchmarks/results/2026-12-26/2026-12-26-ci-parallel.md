@@ -3,7 +3,7 @@
 `ParallelProcessingBenchmark` for the nine arms in the comparison graph, with five forks, 15 warmup iterations and JMH
 1.37. Each time per record is a run of its own on its own machine, so every ratio below compares arms from one run. Do
 not compare the columns with each other. The graph and the README figures come from the
-[2026-12-30 capture](../2026-12-30/2026-12-30-ci-parallel.md).
+[2026-12-31 capture](../2026-12-31/2026-12-31-ci-parallel.md).
 
 ## What changed since the 2026-12-24 capture
 
