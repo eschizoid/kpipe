@@ -25,9 +25,7 @@ package io.github.eschizoid.kpipe.consumer;
 /// Backpressure works the same way in every mode: it pauses on the records in flight, including
 /// those buffered for a batch flush; see [BackpressureController].
 ///
-/// `PARALLEL` is the default. Older versions of KPipe used a `withSequentialProcessing(boolean)`
-/// setter — removed in this release per the no-deprecation policy; callers migrate to
-/// `withProcessingMode(...)` directly.
+/// `PARALLEL` is the default.
 public enum ProcessingMode {
   /// One record at a time for the whole consumer, in offset order within each partition.
   SEQUENTIAL,

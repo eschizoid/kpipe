@@ -17,15 +17,18 @@ public final class ReadmeQuickstart {
     props.put("enable.auto.commit", "false"); // KPipe manages offset commits itself
     props.put("auto.offset.reset", "earliest");
 
-    try (final var handle = KPipe.json("orders", props)
+    try (
+      final var handle = KPipe.json("orders", props)
         .pipe(order -> {
           order.put("processedAt", System.currentTimeMillis());
           return order;
         })
         .filter(order -> order.get("customerId") != null)
+        .withShutdownHook(true) // closes the consumer on Ctrl+C or SIGTERM
         .toConsole()
-        .start()) {
-      handle.awaitShutdown(); // blocks until close() or a JVM shutdown signal
+        .start()
+    ) {
+      handle.awaitShutdown();
     }
   }
 }
