@@ -12,7 +12,6 @@ loaded into every agent session. Put explanations of one class in its Javadoc an
 | `docs/GUARANTEES.md`                             | What users are promised about delivery, ordering, backpressure and shutdown |
 | `docs/OFFSET-INVARIANTS.md`                      | The commit rules and the test that guards each one                          |
 | `docs/ESCAPE-HATCHES.md`                         | Which capability is on the fluent facade and which is only on the builder   |
-| `docs/VERSIONING.md`                             | What counts as public, SPI and internal                                     |
 | `docs/MODULES.md`, each `module-info.java`       | Modules and the packages they own                                           |
 | `docs/OBSERVABILITY.md`, `docs/RUNBOOK.md`       | Metrics, and what an operator does with them                                |
 | `docs/FORMATS.md`                                | Formats and Schema Registry                                                 |
@@ -119,8 +118,8 @@ loaded into every agent session. Put explanations of one class in its Javadoc an
 
 ## Changing the public API
 
-- **No deprecation before 2.0.** Delete the old form and move every caller in the same change. The PR title carries `!`
-  and the body shows the new form.
+- **No deprecation.** Delete the old form and move every caller in the same change. The PR title carries `!` and the
+  body shows the new form.
 - A new consumer-wide setting goes in `ConsumerSettings` and is delegated by `KPipeConsumerBuilder`, `Stream`,
   `DefaultStream` and `MultiBuilder`. Keep it on the builder alone only when it is a deliberate escape hatch. Update the
   table in `docs/ESCAPE-HATCHES.md` either way.
@@ -128,7 +127,6 @@ loaded into every agent session. Put explanations of one class in its Javadoc an
 - Every method of `Stream` and `ConsumerSettings` returns a new instance, so streams branched from one root do not
   affect each other. The builders change themselves.
 - A built `Pipeline` holds no state and no counters, so one instance can serve several consumers.
-- Update `docs/VERSIONING.md` when the public surface moves.
 - Every package is exported, so package-private is the only internal boundary. No package may be split across modules.
 - Formats are opt-in: `kpipe-api` uses `requires static` for them. OpenTelemetry stays in `kpipe-otel`, and Confluent's
   Protobuf compiler stays in `kpipe-format-protobuf-confluent`, found through `ServiceLoader`.
