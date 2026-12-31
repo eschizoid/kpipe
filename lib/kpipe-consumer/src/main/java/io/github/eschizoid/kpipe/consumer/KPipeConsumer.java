@@ -690,7 +690,8 @@ public class KPipeConsumer implements AutoCloseable {
             // partitions assigned inside the poll below. An open circuit breaker, or one
             // that waits for a probe, has nothing to fetch either and pauses them too.
             final var awaitingProbe = healthController.awaitingProbe();
-            if (awaitingProbe || healthController.breakerOpen() || isPaused()) {
+            final var paused = awaitingProbe || healthController.breakerOpen() || isPaused();
+            if (paused) {
               // `Thread.interrupted()` clears the flag, so it stays on this path
               // alone: running it every iteration would consume an interrupt only
               // the paused path acts on. The `isRunning()` arm catches a close()
@@ -710,7 +711,10 @@ public class KPipeConsumer implements AutoCloseable {
             // `pausingOnAssign` before it is fetched. Records that arrive while paused
             // anyway have already advanced the position, so dropping them would lose
             // data; `processRecords` dispatches them, or moves the position back.
-            final var records = awaitingProbe || healthController.heldByBackpressure() ? pollAfterWait() : pollEvenly();
+            final ConsumerRecords<byte[], byte[]> records;
+            if (awaitingProbe || healthController.heldByBackpressure()) records = pollAfterWait();
+            else if (paused) records = pollRecords(pollTimeout);
+            else records = pollEvenly();
             sampleLag();
             if (records != null && !records.isEmpty()) processRecords(records);
           }
@@ -1395,6 +1399,9 @@ public class KPipeConsumer implements AutoCloseable {
   /// Polls without the partitions that [PartitionBalancer] finds ahead of the others. When the
   /// others have nothing ready, it polls again with every partition, so that no partition waits
   /// for one without records.
+  ///
+  /// Not for a paused consumer: the first poll does not wait, so with nothing to fetch the poll
+  /// loop would never block.
   ///
   /// The skipped partitions are resumed before this returns, except when a pause was requested
   /// meanwhile: the poll loop then pauses the rest on its next pass.

@@ -135,6 +135,31 @@ class KeyOrderedPartitionShareTest {
     assertEquals(LIMIT - POLL_SIZE, consumer.metrics().inFlight(), "nothing is fetched after the pause");
   }
 
+  /// The poll that skips a partition does not wait. If a paused consumer skipped one too, its
+  /// poll loop would never wait for as long as the pause lasts.
+  @Test
+  void aPausedConsumerWaitsInEveryPollAlthoughOnePartitionIsAhead() throws InterruptedException {
+    final var waited = new AtomicInteger();
+    final var returnedAtOnce = new AtomicInteger();
+    final var kafka = new OrderedMockConsumer() {
+      @Override
+      public synchronized ConsumerRecords<byte[], byte[]> poll(final Duration timeout) {
+        if (paused().equals(assignment())) (timeout.isZero() ? returnedAtOnce : waited).incrementAndGet();
+        return super.poll(timeout);
+      }
+    };
+    final var nearTheLimit = LIMIT - POLL_SIZE / 2;
+    kafka.fill(nearTheLimit, 0);
+    kafka.updateEndOffsets(Map.of(SECOND, (long) PER_PARTITION));
+    consumer = consumer(kafka, "classic");
+    consumer.start();
+    awaitStarted(nearTheLimit);
+    consumer.pause();
+    TestAwaits.pollUntil(() -> waited.get() + returnedAtOnce.get() >= 10, AWAIT, "ten polls while paused");
+
+    assertEquals(0, returnedAtOnce.get(), "polls that did not wait");
+  }
+
   /// The properties are the only way to know which protocol a supplied consumer uses.
   @ParameterizedTest
   @NullSource
