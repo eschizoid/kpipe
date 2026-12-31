@@ -14,7 +14,7 @@ import org.apache.kafka.common.TopicPartition;
 /// `OffsetManager` directly from whichever thread finishes processing, since that manager's state
 /// is already concurrent-map-backed and thread-safe. Routing them through here would just add a
 /// queue hop and risk unbounded growth under PARALLEL load.
-public sealed interface ConsumerCommand {
+sealed interface ConsumerCommand {
   /// Close the consumer and release resources.
   record Close() implements ConsumerCommand {}
 

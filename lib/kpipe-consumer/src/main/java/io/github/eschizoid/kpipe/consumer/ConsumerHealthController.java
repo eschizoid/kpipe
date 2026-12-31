@@ -315,6 +315,12 @@ final class ConsumerHealthController {
     return cbState.get() == CircuitBreakerState.OPEN;
   }
 
+  /// Whether nothing may be fetched now, because a source holds a pause, the breaker is open, or it
+  /// waits for a probe. Called on the consumer thread only.
+  boolean holdsFetching() {
+    return isPaused() || breakerOpen() || awaitingProbe();
+  }
+
   private boolean probeRunning() {
     return !probes.isEmpty() && System.nanoTime() - lastProbeNanos < cbController.openDuration().toNanos();
   }
