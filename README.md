@@ -220,33 +220,34 @@ testImplementation("io.github.eschizoid:kpipe-test")
 
 ## Performance
 
-KPipe is the fastest Kafka consumer library with at-least-once delivery in our benchmark. It leads or ties every other
-library at every load we tested, from records that carry no work to records that wait 100 ms. In `PARALLEL` mode it is
-23% faster than Atleon, the next fastest library, when records carry no work, and level with it when they wait. In
-`KEY_ORDERED` mode it is 20% faster than Atleon at 1 ms per record and 37 to 39% faster from 10 ms. Up to 1 ms per
-record, it is also 6 to 8 times as fast as Parallel Consumer. In order per key with waits of 50 ms or more, the two are
-level on average: Parallel Consumer is faster in most runs and much slower in the others, and KPipe is steady. KPipe
-allocates less memory per record than Atleon or Parallel Consumer.
+KPipe is the fastest Kafka consumer library with at-least-once delivery in our benchmark. At every load we tested, from
+records that carry no work to records that wait 100 ms, its faster mode leads or ties every mode of the other libraries.
+In `PARALLEL` mode it is 33% faster than the same mode of Atleon, the next fastest library, when records carry no work,
+and about level with it when they wait. In `KEY_ORDERED` mode it is close to Atleon when records carry no work, 19%
+faster at 1 ms per record and 37 to 39% faster from 10 ms. Up to 1 ms per record, it is also 6 to 8 times as fast as
+Parallel Consumer. In order per key with waits of 50 ms or more, the two are level on average: Parallel Consumer is
+faster in most runs and much slower in the others, and KPipe is steady. KPipe allocates less memory per record than
+Atleon or Parallel Consumer.
 
 The table shows thousands of records per second. Each record waits for the time in the column heading, as it would for a
 database or an HTTP call.
 
 | Library                            | no work | 100 µs | 1 ms | 10 ms | 50 ms | 100 ms |
 | ---------------------------------- | ------: | -----: | ---: | ----: | ----: | -----: |
-| **KPipe `PARALLEL`**               |     961 |    711 |  691 |   477 |   146 |   76.8 |
-| Atleon parallel                    |     782 |    727 |  698 |   467 |   145 |   76.0 |
-| Reactor Kafka                      |     498 |    475 |  425 |  93.7 |  19.4 |    9.9 |
-| Parallel Consumer, unordered       |     172 |    100 | 90.8 |  62.7 |  17.7 |    9.5 |
-| **KPipe `KEY_ORDERED`**            |     983 |    723 |  461 |  75.6 |  15.9 |    8.0 |
-| Atleon, ordered per key            |     942 |    696 |  385 |  55.4 |  11.5 |    5.8 |
-| Parallel Consumer, ordered per key |     130 |   86.5 | 70.6 |  47.8 |  16.0 |    7.7 |
+| **KPipe `PARALLEL`**               |   1,038 |    813 |  645 |   552 |   147 |   77.6 |
+| Atleon parallel                    |     781 |    777 |  630 |   525 |   145 |   77.1 |
+| Reactor Kafka                      |     506 |    454 |  316 |  94.9 |  19.6 |    9.9 |
+| Parallel Consumer, unordered       |     152 |    129 | 88.1 |  72.3 |  18.0 |    9.5 |
+| **KPipe `KEY_ORDERED`**            |     975 |    804 |  455 |  76.9 |  15.9 |    8.0 |
+| Atleon, ordered per key            |   1,027 |    747 |  381 |  56.0 |  11.5 |    5.8 |
+| Parallel Consumer, ordered per key |     123 |    105 | 71.0 |  58.9 |  16.5 |    8.1 |
 
 Each column was measured on its own machine, so compare the numbers within a column. Differences of a few percent are
 within the measurement error. Parallel Consumer is the maintained
 [community fork](https://github.com/astubbs/parallel-consumer) of Confluent's library. It and Reactor Kafka may process
 1,000 records at a time here, and KPipe and Atleon 10,000, which decides much of the gap in the unordered rows from 10
-ms. Reactor Kafka is faster with no work when it is limited to 100, and still behind KPipe. The
-[full results](benchmarks/results/2026-12-30/2026-12-30-ci-parallel.md) have the graph, the error ranges, the settings
+ms. In an earlier capture Reactor Kafka was faster with no work when limited to 100, and still behind KPipe. The
+[full results](benchmarks/results/2026-12-31/2026-12-31-ci-parallel.md) have the graph, the error ranges, the settings
 and a raw `KafkaConsumer` loop as the baseline.
 
 The overhead per record is small as well. At 500 records per second, `PARALLEL` adds 0.02 to 0.03 ms to the median time

@@ -63,7 +63,8 @@ jobs:
       - name: Set up JDK
         uses: actions/setup-java@v6
         with:
-          distribution: "graalvm"
+          # The README tells users not to run GraalVM's compiler, so the published numbers do not use it.
+          distribution: "temurin"
           java-version: "25"
           cache: "gradle"
 
